@@ -1,0 +1,12 @@
+server:
+  port: 8761
+
+spring:
+  application:
+    name: discovery-service
+
+eureka:
+  client:
+    # Le serveur Eureka ne s'enregistre pas auprès de lui-même
+    register-with-eureka: false
+    fetch-registry: false

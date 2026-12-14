@@ -1,0 +1,17 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:users;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+
+eureka:
+  client:
+    enabled: false
+
+bankati:
+  bootstrap:
+    admin-phone: "0600000000"
+    admin-password: Admin-Initial-2026
