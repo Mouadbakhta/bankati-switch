@@ -1,0 +1,6 @@
+CREATE TABLE switch_transaction (
+    transaction_id UUID PRIMARY KEY ,
+    status varchar(30) NOT NULL ,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
