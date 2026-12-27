@@ -1,0 +1,19 @@
+spring:
+  application:
+    name: switch-service
+
+  profiles:
+    active: local
+
+  jpa:
+    open-in-view: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+  endpoint:
+    health:
+      show-details: never
