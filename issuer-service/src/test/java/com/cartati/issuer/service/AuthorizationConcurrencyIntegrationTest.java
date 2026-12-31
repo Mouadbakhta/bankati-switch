@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -19,15 +20,18 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.common.transaction.RefusalCode;
 import com.cartati.issuer.common.transaction.TransactionStatus;
-import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.domain.Channel;
 import com.cartati.issuer.domain.LedgerEntryType;
 import com.cartati.issuer.dto.CardData;
 import com.cartati.issuer.dto.IssuerAuthorizationRequest;
 import com.cartati.issuer.dto.IssuerAuthorizationResponse;
+import com.cartati.issuer.dto.MerchantData;
+import com.cartati.issuer.exception.RequestInProgressException;
+import com.cartati.issuer.idempotency.IdempotentResponse;
 import com.cartati.issuer.repository.AccountRepository;
 import com.cartati.issuer.repository.LedgerEntryRepository;
 import com.cartati.issuer.support.IssuerFixtures;
@@ -70,10 +74,10 @@ class AuthorizationConcurrencyIntegrationTest extends PostgresIntegrationTest {
         List<IssuedCard> cards = List.of(first, second);
 
         List<IssuerAuthorizationResponse> responses = runConcurrently(2,
-                i -> authorizationService.authorize(request(UUID.randomUUID(), cards.get(i), 8_000)).response());
+                i -> decide(request(UUID.randomUUID(), cards.get(i), 8_000)));
 
         assertThat(responses).filteredOn(r -> r.status() == TransactionStatus.AUTORISEE).hasSize(1);
-        assertThat(responses).filteredOn(r -> r.refusalCode() == RefusalCode.SOLDE_INSUFFISANT).hasSize(1);
+        assertThat(responses).filteredOn(r -> r.declineCode() == RefusalCode.SOLDE_INSUFFISANT).hasSize(1);
         assertAccount(first.accountId(), 2_000, 8_000);
         assertThat(holdsOn(first.accountId())).isEqualTo(1);
     }
@@ -88,12 +92,11 @@ class AuthorizationConcurrencyIntegrationTest extends PostgresIntegrationTest {
 
         // 16 débits de 10 000 pour 50 000 disponibles : exactement 5 succès, jamais de solde négatif
         List<IssuerAuthorizationResponse> responses = runConcurrently(THREADS,
-                i -> authorizationService.authorize(request(UUID.randomUUID(), cards.get(i % cards.size()), 10_000))
-                        .response());
+                i -> decide(request(UUID.randomUUID(), cards.get(i % cards.size()), 10_000)));
 
         assertThat(responses).filteredOn(r -> r.status() == TransactionStatus.AUTORISEE).hasSize(5);
         assertThat(responses).filteredOn(r -> r.status() == TransactionStatus.REFUSEE)
-                .allMatch(r -> r.refusalCode() == RefusalCode.SOLDE_INSUFFISANT)
+                .allMatch(r -> r.declineCode() == RefusalCode.SOLDE_INSUFFISANT)
                 .hasSize(THREADS - 5);
         assertAccount(base.accountId(), 0, 50_000);
         assertThat(holdsOn(base.accountId())).isEqualTo(5);
@@ -105,13 +108,21 @@ class AuthorizationConcurrencyIntegrationTest extends PostgresIntegrationTest {
         UUID transactionId = UUID.randomUUID();
         IssuerAuthorizationRequest request = request(transactionId, card, 12_000);
 
-        List<AuthorizationService.Result> results = runConcurrently(THREADS,
-                i -> authorizationService.authorize(request));
+        // Vide : REQUEST_IN_PROGRESS, la première demande n'était pas terminée
+        List<Optional<IdempotentResponse>> results = runConcurrently(THREADS, i -> {
+            try {
+                return Optional.of(authorizationService.authorize(request));
+            } catch (RequestInProgressException e) {
+                return Optional.empty();
+            }
+        });
 
-        assertThat(results).filteredOn(r -> !r.replayed()).hasSize(1);
-        IssuerAuthorizationResponse first = results.get(0).response();
-        assertThat(first.status()).isEqualTo(TransactionStatus.AUTORISEE);
-        assertThat(results).allMatch(r -> r.response().equals(first));
+        List<IdempotentResponse> answers = results.stream().flatMap(Optional::stream).toList();
+        assertThat(answers).filteredOn(r -> !r.replayed()).hasSize(1);
+        IdempotentResponse replay = authorizationService.authorize(request);
+        assertThat(replay.replayed()).isTrue();
+        assertThat(fixtures.json(replay.body()).get("status").asText()).isEqualTo("AUTORISEE");
+        assertThat(answers).allMatch(r -> r.body().equals(replay.body()) && r.status() == replay.status());
         assertThat(ledgerRepository.countByOperationIdAndType(transactionId, LedgerEntryType.HOLD)).isEqualTo(1);
         assertAccount(card.accountId(), 88_000, 12_000);
     }
@@ -122,17 +133,22 @@ class AuthorizationConcurrencyIntegrationTest extends PostgresIntegrationTest {
 
         // Plafond du jour 30 000, 16 demandes de 10 000 : exactement 3 passent (carte verrouillée pendant la décision)
         List<IssuerAuthorizationResponse> responses = runConcurrently(THREADS,
-                i -> authorizationService.authorize(request(UUID.randomUUID(), card, 10_000)).response());
+                i -> decide(request(UUID.randomUUID(), card, 10_000)));
 
         assertThat(responses).filteredOn(r -> r.status() == TransactionStatus.AUTORISEE).hasSize(3);
         assertThat(responses).filteredOn(r -> r.status() == TransactionStatus.REFUSEE)
-                .allMatch(r -> r.refusalCode() == RefusalCode.PLAFOND_DEPASSE);
+                .allMatch(r -> r.declineCode() == RefusalCode.PLAFOND_DEPASSE);
         assertAccount(card.accountId(), 970_000, 30_000);
     }
 
+    private IssuerAuthorizationResponse decide(IssuerAuthorizationRequest request) throws Exception {
+        return objectMapper.readValue(authorizationService.authorize(request).body(), IssuerAuthorizationResponse.class);
+    }
+
     private IssuerAuthorizationRequest request(UUID transactionId, IssuedCard card, long amount) {
-        return new IssuerAuthorizationRequest(transactionId, amount, "MAD", Channel.POS, "M-CONC", "Course", "MA",
-                new CardData(card.pan(), card.expiryMonth(), card.expiryYear(), card.cvv()), false, Instant.now());
+        return new IssuerAuthorizationRequest(transactionId, Channel.POS, amount, "MAD",
+                new MerchantData("M-CONC", "MA", "5411"),
+                new CardData(card.pan(), card.expiryMonth(), card.expiryYear(), card.cvv()), null, null, Instant.now());
     }
 
     private long holdsOn(UUID accountId) {

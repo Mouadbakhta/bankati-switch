@@ -2,7 +2,6 @@ package com.cartati.issuer.web;
 
 import static com.cartati.issuer.support.TestJwt.agent;
 import static com.cartati.issuer.support.TestJwt.client;
-import static com.cartati.issuer.support.TestJwt.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -65,7 +64,7 @@ class VirtualCardIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andReturn().getResponse().getContentAsString());
 
-        assertThat(issued.get("pan").asText()).startsWith("453210").hasSize(16);
+        assertThat(issued.get("pan").asText()).startsWith("453212").hasSize(16);
         assertThat(issued.at("/card/type").asText()).isEqualTo("VIRTUAL");
         assertThat(issued.at("/card/accountId").asText()).isEqualTo(holder.currentAccountId().toString());
         assertThat(issued.at("/card/virtualUsage").asText()).isEqualTo("DURATION");
@@ -103,13 +102,13 @@ class VirtualCardIntegrationTest extends PostgresIntegrationTest {
 
         // Refus (solde du compte de financement insuffisant) : la carte reste utilisable
         fixtures.authorize(UUID.randomUUID(), card, 15_000, "POS")
-                .andExpect(jsonPath("$.refusalCode").value("SOLDE_INSUFFISANT"));
+                .andExpect(jsonPath("$.declineCode").value("SOLDE_INSUFFISANT"));
         fixtures.authorize(UUID.randomUUID(), card, 4_000, "POS").andExpect(jsonPath("$.status").value("AUTORISEE"));
         cardStatus(card, "USED");
 
         fixtures.authorize(UUID.randomUUID(), card, 1_000, "POS")
                 .andExpect(jsonPath("$.status").value("REFUSEE"))
-                .andExpect(jsonPath("$.refusalCode").value("CARTE_EXPIREE"));
+                .andExpect(jsonPath("$.declineCode").value("CARTE_EXPIREE"));
         // La provision est sur le compte de financement
         assertAccount(holder.currentAccountId(), 6_000, 4_000);
     }
@@ -121,10 +120,10 @@ class VirtualCardIntegrationTest extends PostgresIntegrationTest {
 
         fixtures.authorize(UUID.randomUUID(), card, 6_000, "POS").andExpect(jsonPath("$.status").value("AUTORISEE"));
         fixtures.authorize(UUID.randomUUID(), card, 5_000, "POS")
-                .andExpect(jsonPath("$.refusalCode").value("PLAFOND_DEPASSE"));
+                .andExpect(jsonPath("$.declineCode").value("PLAFOND_DEPASSE"));
         fixtures.authorize(UUID.randomUUID(), card, 4_000, "POS").andExpect(jsonPath("$.status").value("AUTORISEE"));
         fixtures.authorize(UUID.randomUUID(), card, 1, "POS")
-                .andExpect(jsonPath("$.refusalCode").value("PLAFOND_DEPASSE"));
+                .andExpect(jsonPath("$.declineCode").value("PLAFOND_DEPASSE"));
         cardStatus(card, "ACTIVE");
         assertAccount(holder.currentAccountId(), 90_000, 10_000);
     }
@@ -137,12 +136,13 @@ class VirtualCardIntegrationTest extends PostgresIntegrationTest {
 
         fixtures.authorize(UUID.randomUUID(), lockedElsewhere, 1_000, "POS")
                 .andExpect(jsonPath("$.status").value("REFUSEE"))
-                .andExpect(jsonPath("$.refusalCode").value("FRAUDE_SUSPECTEE"));
+                .andExpect(jsonPath("$.declineCode").value("FRAUDE_SUSPECTEE"))
+                .andExpect(jsonPath("$.declineDetail").value("MERCHANT_NOT_ALLOWED"));
         fixtures.authorize(UUID.randomUUID(), lockedHere, 1_000, "POS")
                 .andExpect(jsonPath("$.status").value("AUTORISEE"));
         // En ligne aussi, avant même d'envoyer un OTP
         fixtures.authorize(UUID.randomUUID(), lockedElsewhere, 1_000, "ECOMMERCE")
-                .andExpect(jsonPath("$.refusalCode").value("FRAUDE_SUSPECTEE"));
+                .andExpect(jsonPath("$.declineCode").value("FRAUDE_SUSPECTEE"));
     }
 
     /** Problème métier : « une carte virtuelle expire pendant une autorisation en cours ». */
@@ -157,9 +157,9 @@ class VirtualCardIntegrationTest extends PostgresIntegrationTest {
 
         // La fin de validité passe pendant que le porteur lit son SMS
         expireNow(card);
-        verifyOtp(transactionId, latestOtp(holder))
+        fixtures.verifyOtp(transactionId, latestOtp(holder))
                 .andExpect(jsonPath("$.status").value("REFUSEE"))
-                .andExpect(jsonPath("$.refusalCode").value("CARTE_EXPIREE"));
+                .andExpect(jsonPath("$.declineCode").value("CARTE_EXPIREE"));
 
         // L'expiration est relue dans la transaction qui aurait posé la provision : aucun débit
         assertAccount(holder.currentAccountId(), 50_000, 0);
@@ -181,15 +181,12 @@ class VirtualCardIntegrationTest extends PostgresIntegrationTest {
 
         expireNow(card);
         fixtures.authorize(UUID.randomUUID(), card, 1_000, "POS")
-                .andExpect(jsonPath("$.refusalCode").value("CARTE_EXPIREE"));
+                .andExpect(jsonPath("$.declineCode").value("CARTE_EXPIREE"));
         assertAccount(holder.currentAccountId(), 42_000, 8_000);
 
-        mvc.perform(post("/api/issuer/reversals").with(service()).header("X-Transaction-Id", granted.toString())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"transactionId\":\"" + granted + "\",\"reason\":\"MERCHANT_CANCEL\",\"amount\":8000,"
-                                + "\"requestedAt\":\"" + Instant.now() + "\"}"))
+        fixtures.cancel(UUID.randomUUID(), granted)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.result").value("RELEASED"));
+                .andExpect(jsonPath("$.status").value("ANNULEE"));
         assertAccount(holder.currentAccountId(), 50_000, 0);
     }
 
@@ -205,7 +202,7 @@ class VirtualCardIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.refundedAmount").value(0));
 
         fixtures.authorize(UUID.randomUUID(), card, 1_000, "POS")
-                .andExpect(jsonPath("$.refusalCode").value("CARTE_BLOQUEE"));
+                .andExpect(jsonPath("$.declineCode").value("CARTE_BLOQUEE"));
         // L'autorisation accordée avant la révocation garde sa provision sur le compte de financement
         assertAccount(holder.currentAccountId(), 48_000, 2_000);
     }
@@ -232,13 +229,6 @@ class VirtualCardIntegrationTest extends PostgresIntegrationTest {
     /** Fin de validité atteinte maintenant (le mois imprimé ne change pas : seule l'heure compte). */
     private void expireNow(IssuedCard card) {
         jdbc.update("UPDATE cards SET valid_until = now() - interval '1 second' WHERE id = ?", card.cardId());
-    }
-
-    private ResultActions verifyOtp(UUID transactionId, String otp) throws Exception {
-        return mvc.perform(post("/api/issuer/otp/verify").with(service())
-                .header("X-Transaction-Id", transactionId.toString())
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"transactionId\":\"" + transactionId + "\",\"otp\":\"" + otp + "\"}"));
     }
 
     private String latestOtp(Holder holder) throws Exception {

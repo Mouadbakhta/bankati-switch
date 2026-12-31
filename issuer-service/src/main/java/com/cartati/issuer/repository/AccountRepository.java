@@ -76,13 +76,11 @@ public interface AccountRepository extends JpaRepository<Account, UUID> {
     int release(@Param("id") UUID id, @Param("amount") long amount);
 
     /**
-     * Capture : la provision {@code held} de l'autorisation disparaît, dont {@code released} (le reliquat non
-     * capturé) revient au disponible ; le reste est débité définitivement. Une instruction, SEULEMENT si la
-     * provision du compte la couvre. Pas de condition sur le statut du compte : une provision posée reste
+     * Capture totale : la provision de l'autorisation est débitée définitivement, SEULEMENT si la provision du
+     * compte la couvre. Pas de condition sur le statut du compte : une provision posée reste
      * capturable. Renvoie 1, ou 0 si la provision manque (incohérence, jamais attendue).
      */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
-    @Query(value = "UPDATE accounts SET held = held - :held, available = available + :released "
-            + "WHERE id = :id AND held >= :held", nativeQuery = true)
-    int capture(@Param("id") UUID id, @Param("held") long held, @Param("released") long released);
+    @Query(value = "UPDATE accounts SET held = held - :amount WHERE id = :id AND held >= :amount", nativeQuery = true)
+    int capture(@Param("id") UUID id, @Param("amount") long amount);
 }

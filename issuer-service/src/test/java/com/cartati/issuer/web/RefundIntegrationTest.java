@@ -2,8 +2,9 @@ package com.cartati.issuer.web;
 
 import static com.cartati.issuer.support.TestJwt.agent;
 import static com.cartati.issuer.support.TestJwt.client;
-import static com.cartati.issuer.support.TestJwt.service;
+import static com.cartati.issuer.support.TestJwt.switchClient;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -15,11 +16,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 
+import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.common.transaction.TransactionStatus;
-import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.domain.LedgerEntryType;
 import com.cartati.issuer.repository.AccountRepository;
 import com.cartati.issuer.repository.AuthorizationRepository;
@@ -44,6 +47,9 @@ class RefundIntegrationTest extends PostgresIntegrationTest {
     @Autowired
     private LedgerEntryRepository ledgerRepository;
 
+    @Autowired
+    private JdbcTemplate jdbc;
+
     private IssuerFixtures fixtures;
 
     @BeforeEach
@@ -64,23 +70,26 @@ class RefundIntegrationTest extends PostgresIntegrationTest {
         UUID first = UUID.randomUUID();
         fixtures.refund(first, tx, 3_000)
                 .andExpect(status().isOk())
-                .andExpect(header().string("X-Transaction-Id", tx.toString()))
                 .andExpect(header().doesNotExist("Idempotent-Replayed"))
-                .andExpect(jsonPath("$.refundId").value(first.toString()))
-                .andExpect(jsonPath("$.amount").value(3_000))
-                .andExpect(jsonPath("$.refundedTotal").value(3_000))
+                .andExpect(jsonPath("$.length()").value(8))
+                .andExpect(jsonPath("$.transactionId").value(tx.toString()))
+                .andExpect(jsonPath("$.operationId").value(first.toString()))
+                .andExpect(jsonPath("$.operationType").value("REFUND"))
+                .andExpect(jsonPath("$.declineCode").value(nullValue()))
+                .andExpect(jsonPath("$.capturedAmount").value(10_000))
+                .andExpect(jsonPath("$.refundedAmount").value(3_000))
                 .andExpect(jsonPath("$.status").value("CAPTUREE"))
-                .andExpect(jsonPath("$.creditedAccount").value("CARD_ACCOUNT"))
-                .andExpect(jsonPath("$.refundedAt").exists());
+                .andExpect(jsonPath("$.processedAt").exists());
+        assertThat(creditedAccount(first)).isEqualTo("CARD_ACCOUNT");
         fixtures.refund(UUID.randomUUID(), tx, 7_001)
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("REMBOURSEMENT_EXCESSIF"));
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("REFUND_EXCEEDS_REMAINING"));
         fixtures.refund(UUID.randomUUID(), tx, 7_000)
-                .andExpect(jsonPath("$.refundedTotal").value(10_000))
+                .andExpect(jsonPath("$.refundedAmount").value(10_000))
                 .andExpect(jsonPath("$.status").value("REMBOURSEE"));
         fixtures.refund(UUID.randomUUID(), tx, 1)
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("REMBOURSEMENT_EXCESSIF"));
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("REFUND_EXCEEDS_REMAINING"));
 
         assertThat(available(card.accountId())).isEqualTo(Money.ofCents(100_000));
         var authorization = authorizationRepository.findById(tx).orElseThrow();
@@ -102,10 +111,10 @@ class RefundIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Idempotent-Replayed", "true"))
                 .andReturn().getResponse().getContentAsString();
-        assertThat(fixtures.json(replay)).isEqualTo(fixtures.json(first));
+        assertThat(replay).isEqualTo(first);
 
         fixtures.refund(refundId, tx, 2_000).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_REUSED"));
         UUID other = fixtures.captured(card, 5_000);
         fixtures.refund(refundId, other, 2_500).andExpect(status().isConflict());
         assertThat(available(card.accountId())).isEqualTo(Money.ofCents(100_000 - 10_000 - 5_000 + 3_500));
@@ -118,10 +127,10 @@ class RefundIntegrationTest extends PostgresIntegrationTest {
         fixtures.authorize(authorizedOnly, card, 5_000, "POS");
         fixtures.refund(UUID.randomUUID(), authorizedOnly, 1_000)
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("TRANSITION_INTERDITE"));
+                .andExpect(jsonPath("$.code").value("ILLEGAL_TRANSITION"));
         fixtures.refund(UUID.randomUUID(), UUID.randomUUID(), 1_000)
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("TRANSACTION_INCONNUE"));
+                .andExpect(jsonPath("$.code").value("TRANSACTION_NOT_FOUND"));
         assertThat(available(card.accountId())).isEqualTo(Money.ofCents(95_000));
     }
 
@@ -138,9 +147,9 @@ class RefundIntegrationTest extends PostgresIntegrationTest {
                 issued.at("/card/expiryMonth").asInt(), issued.at("/card/expiryYear").asInt());
         UUID tx = fixtures.captured(virtual, 8_000);
 
-        fixtures.refund(UUID.randomUUID(), tx, 8_000)
-                .andExpect(jsonPath("$.creditedAccount").value("FUNDING_ACCOUNT"))
-                .andExpect(jsonPath("$.status").value("REMBOURSEE"));
+        UUID refundId = UUID.randomUUID();
+        fixtures.refund(refundId, tx, 8_000).andExpect(jsonPath("$.status").value("REMBOURSEE"));
+        assertThat(creditedAccount(refundId)).isEqualTo("FUNDING_ACCOUNT");
         assertThat(available(holder.currentAccountId())).isEqualTo(Money.ofCents(100_000));
     }
 
@@ -153,21 +162,47 @@ class RefundIntegrationTest extends PostgresIntegrationTest {
         mvc.perform(post("/api/issuer/cards/" + prepaid.cardId() + "/close").with(agent())).andExpect(status().isOk());
         assertThat(available(holder.currentAccountId())).isEqualTo(Money.ofCents(115_000));
 
-        fixtures.refund(UUID.randomUUID(), tx, 2_000)
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.creditedAccount").value("FUNDING_ACCOUNT"));
+        UUID refundId = UUID.randomUUID();
+        fixtures.refund(refundId, tx, 2_000).andExpect(status().isOk());
+        assertThat(creditedAccount(refundId)).isEqualTo("FUNDING_ACCOUNT");
         assertThat(available(holder.currentAccountId())).isEqualTo(Money.ofCents(117_000));
     }
 
     @Test
-    void the_idempotency_key_must_be_the_refund_id() throws Exception {
+    void the_idempotency_key_must_be_the_operation_id() throws Exception {
         UUID tx = UUID.randomUUID();
         UUID refundId = UUID.randomUUID();
-        mvc.perform(post("/api/issuer/refunds").with(service())
-                        .header("X-Transaction-Id", tx.toString())
+        mvc.perform(post("/api/issuer/authorizations/" + tx + "/refunds").with(switchClient())
                         .header("Idempotency-Key", tx.toString())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"refundId\":\"" + refundId + "\",\"transactionId\":\"" + tx + "\",\"amount\":100}"))
-                .andExpect(status().isBadRequest());
+                        .content("{\"operationId\":\"" + refundId + "\",\"amount\":100}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    }
+
+    @Test
+    void the_optional_reason_is_stored_and_part_of_the_request() throws Exception {
+        UUID tx = fixtures.captured(fixtures.cardWithBalance(100_000), 5_000);
+        UUID refundId = UUID.randomUUID();
+
+        refundWithReason(refundId, tx, "Article retourné").andExpect(status().isOk());
+        assertThat(jdbc.queryForObject("SELECT reason FROM refunds WHERE refund_id = ?", String.class, refundId))
+                .isEqualTo("Article retourné");
+        refundWithReason(refundId, tx, "Autre motif").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_REUSED"));
+        refundWithReason(UUID.randomUUID(), tx, "x".repeat(256)).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    }
+
+    private ResultActions refundWithReason(UUID refundId, UUID tx, String reason) throws Exception {
+        return mvc.perform(post("/api/issuer/authorizations/" + tx + "/refunds").with(switchClient())
+                .header("Idempotency-Key", refundId.toString())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"operationId\":\"" + refundId + "\",\"amount\":100,\"reason\":\"" + reason + "\"}"));
+    }
+
+    /** Compte crédité : absent de la réponse du contrat, il se vérifie en base. */
+    private String creditedAccount(UUID refundId) {
+        return jdbc.queryForObject("SELECT credited_account FROM refunds WHERE refund_id = ?", String.class, refundId);
     }
 }

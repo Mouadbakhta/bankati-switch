@@ -18,6 +18,8 @@ import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.domain.Authorization;
 import com.cartati.issuer.domain.Card;
 import com.cartati.issuer.domain.CardType;
+import com.cartati.issuer.domain.DeclineDetail;
+import com.cartati.issuer.domain.Refusal;
 import com.cartati.issuer.repository.AuthorizationRepository;
 import com.cartati.issuer.repository.CardRepository;
 
@@ -28,7 +30,7 @@ import com.cartati.issuer.repository.CardRepository;
  * <p>
  * Carte virtuelle : une virtuelle qui expire pendant un paiement (entre l'envoi de l'OTP et sa saisie, par
  * exemple) est refusée CARTE_EXPIREE à la décision, puisque l'expiration est relue dans la transaction qui pose la
- * provision ; une autorisation déjà accordée garde sa provision (reversal, et capture au L13, restent possibles).
+ * provision ; une autorisation déjà accordée garde sa provision (annulation, reversal et capture restent possibles).
  */
 @Component
 @Transactional(propagation = Propagation.MANDATORY)
@@ -60,28 +62,28 @@ public class AuthorizationDecision {
      * Le solde n'est PAS lu ici : il est contrôlé par l'UPDATE conditionnel de {@link #provision} (c'est aussi ce
      * qui interdit tout découvert sur une prépayée).
      */
-    public Optional<RefusalCode> cardRefusal(Card card, Authorization authorization) {
+    public Optional<Refusal> cardRefusal(Card card, Authorization authorization) {
         Money amount = authorization.getAmount();
         if (card.isBlocked() || card.isClosed()) {
-            return Optional.of(RefusalCode.CARTE_BLOQUEE);
+            return Optional.of(Refusal.of(RefusalCode.CARTE_BLOQUEE));
         }
         Instant instant = clock.instant();
         if (card.isUsed() || card.isExpiredAt(instant)) {
-            return Optional.of(RefusalCode.CARTE_EXPIREE);
+            return Optional.of(Refusal.of(RefusalCode.CARTE_EXPIREE));
         }
         if (card.refusesMerchant(authorization.getMerchantId())) {
-            return Optional.of(RefusalCode.FRAUDE_SUSPECTEE);
+            return Optional.of(Refusal.fraud(DeclineDetail.MERCHANT_NOT_ALLOWED));
         }
         if (card.getType() == CardType.VIRTUAL) {
             return exceeds(card, card.getCreatedAt(), amount, card.getMaxAmount())
-                    ? Optional.of(RefusalCode.PLAFOND_DEPASSE) : Optional.empty();
+                    ? Optional.of(Refusal.of(RefusalCode.PLAFOND_DEPASSE)) : Optional.empty();
         }
         ZonedDateTime now = instant.atZone(ZoneOffset.UTC);
         Instant startOfDay = now.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant();
         Instant startOfMonth = now.toLocalDate().withDayOfMonth(1).atStartOfDay(ZoneOffset.UTC).toInstant();
         if (exceeds(card, startOfDay, amount, card.getDailyLimit())
                 || exceeds(card, startOfMonth, amount, card.getMonthlyLimit())) {
-            return Optional.of(RefusalCode.PLAFOND_DEPASSE);
+            return Optional.of(Refusal.of(RefusalCode.PLAFOND_DEPASSE));
         }
         return Optional.empty();
     }
@@ -92,7 +94,7 @@ public class AuthorizationDecision {
      * unique est consommée (USED) dans la même transaction que la provision qui l'utilise.
      */
     public void provision(Authorization authorization, Card card) {
-        Optional<RefusalCode> refusal = cardRefusal(card, authorization);
+        Optional<Refusal> refusal = cardRefusal(card, authorization);
         if (refusal.isPresent()) {
             authorization.refuse(refusal.get(), clock.instant());
             return;
@@ -105,7 +107,7 @@ public class AuthorizationDecision {
             }
             authorization.authorize(codeGenerator.next(), clock.instant());
         } else {
-            authorization.refuse(RefusalCode.SOLDE_INSUFFISANT, clock.instant());
+            authorization.refuse(Refusal.of(RefusalCode.SOLDE_INSUFFISANT), clock.instant());
         }
     }
 

@@ -10,6 +10,11 @@ spring:
     deserialization:
       # Montants en centimes : 12.5 est refusé (400), jamais tronqué à 12
       accept-float-as-int: false
+      # Un canal ou un motif est un nom, jamais sa position dans l'enum
+      fail-on-numbers-for-enums: true
+    mapper:
+      # "2500" (texte) n'est pas un entier
+      allow-coercion-of-scalars: false
   # Threads virtuels (Java 21, CFL-50) : comme A et B ; une autorisation attend surtout PostgreSQL
   threads:
     virtual:
@@ -84,19 +89,26 @@ management:
 
 logging:
   pattern:
-    # Chaque ligne porte la transaction (TransactionContext) et la trace
-    correlation: "[tx=%X{transactionId:-} trace=%X{traceId:-}] "
+    # Chaque ligne porte la transaction, la trace et la corrélation (RequestContextFilter)
+    correlation: "[tx=%X{transactionId:-} trace=%X{traceId:-} corr=%X{correlationId:-}] "
 
 # Validation des JWT (com.cartati.issuer.common.security) : JWKS de user-service (CARTATI_SECURITY_JWT_JWKSETURI),
 # ou clé publique fixe (CARTATI_SECURITY_JWT_PUBLICKEY) pour travailler sans user-service.
 # Sans l'une des deux, le service refuse de démarrer.
 
-# Banque émettrice : BIN des PAN émis (clé de routage du switch), plafonds par défaut et maximaux (centimes).
+# Banque émettrice : BIN des PAN émis par produit (clé de routage du switch), plafonds par défaut et maximaux (centimes).
 # Clés du PAN (base64, 32 octets : openssl rand -base64 32) : uniquement par variables d'environnement.
 # Absentes : le service refuse de démarrer (jamais de clé par défaut, un PAN chiffré avec une clé perdue est perdu).
 cartati:
+  # Identités de service à service (X-Client-Id, X-Client-Secret) : sans ces deux secrets, le service refuse de démarrer
+  security:
+    switch-client-secret: ${SWITCH_SERVICE_CLIENT_SECRET:}
+    issuer-client-secret: ${ISSUER_SERVICE_CLIENT_SECRET:}
   issuer:
-    bin: ${ISSUER_BIN:453210}
+    bins:
+      classic: ${ISSUER_BIN_CLASSIC:453210}
+      prepaid: ${ISSUER_BIN_PREPAID:453211}
+      virtual: ${ISSUER_BIN_VIRTUAL:453212}
     card-validity-years: 3
     limits:
       default-daily: 500000
@@ -120,14 +132,14 @@ cartati:
     crypto:
       pan-encryption-key: ${PAN_ENCRYPTION_KEY:}
       pan-hmac-key: ${PAN_HMAC_KEY:}
-    # Réconciliation (lot L14) : fichiers de compensation lus chez le switch (jeton de service). Défaut : Eureka ;
+    # Réconciliation (lot L14) : fichiers de compensation lus chez le switch. Défaut : Eureka ;
     # local : SWITCH_URL=http://localhost:8083
     reconciliation:
       switch-base-url: ${SWITCH_URL:lb://switch-service}
       connect-timeout: PT1S
       read-timeout: PT10S
       chunk-size: 500
-    # Portefeuille (CFL-85) : provisioning chez le token-service (jeton de service). Défaut : Eureka ;
+    # Portefeuille : token demandé au token-service. Défaut : Eureka ;
     # local : TOKEN_SERVICE_URL=http://localhost:8084
     token-service:
       base-url: ${TOKEN_SERVICE_URL:lb://token-service}
@@ -138,12 +150,6 @@ cartati:
 resilience4j:
   retry:
     instances:
-      # Provisioning idempotent (même carte, même appareil = même token) : un second essai ne crée rien de plus
-      token-service:
-        max-attempts: 2
-        wait-duration: 300ms
-        retry-exceptions:
-          - com.cartati.issuer.wallet.TokenServiceUnavailableException
       switch-clearing:
         max-attempts: 3
         wait-duration: 500ms

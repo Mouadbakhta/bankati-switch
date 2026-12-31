@@ -37,7 +37,7 @@ import jakarta.validation.Valid;
 @Tag(name = "Comptes")
 public class AccountController {
 
-    /** Même en-tête que les autres réponses idempotentes de l'émetteur (contrat issuer.yaml). */
+    /** Même en-tête que les autres réponses idempotentes de l'émetteur. */
     static final String IDEMPOTENT_REPLAYED = "Idempotent-Replayed";
 
     private final CardholderService cardholderService;

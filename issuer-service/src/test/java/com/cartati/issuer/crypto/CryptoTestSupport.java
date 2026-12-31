@@ -14,7 +14,7 @@ final class CryptoTestSupport {
     }
 
     static IssuerProperties properties(String aesKey, String hmacKey) {
-        return new IssuerProperties("453210", 3, new IssuerProperties.Limits(500000, 2000000, 2000000, 5000000),
+        return new IssuerProperties(new IssuerProperties.Bins("453210", "453211", "453212"), 3, new IssuerProperties.Limits(500000, 2000000, 2000000, 5000000),
                 new IssuerProperties.Crypto(aesKey, hmacKey), new IssuerProperties.Otp(Duration.ofMinutes(5), 3),
                 new IssuerProperties.Prepaid(200000, 1000000, 5000000),
                 new IssuerProperties.VirtualCard(Duration.ofHours(4), Duration.ofHours(24), 500000), "BANK_C");

@@ -6,7 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
- * Token-service (équipe B) appelé pour l'ajout d'une carte au portefeuille (CFL-85). Défaut : Eureka ;
+ * Token-service (équipe B) appelé pour l'ajout d'une carte au portefeuille. Défaut : Eureka ;
  * local : TOKEN_SERVICE_URL=http://localhost:8084.
  */
 @ConfigurationProperties("cartati.issuer.token-service")

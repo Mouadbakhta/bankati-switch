@@ -17,14 +17,13 @@ import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.common.transaction.RefusalCode;
 import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.common.transaction.IllegalTransitionException;
-import com.cartati.issuer.exception.AmountAboveAuthorizedException;
+import com.cartati.issuer.exception.InvalidAmountException;
 import com.cartati.issuer.exception.RefundExceedsCapturedException;
 
 /**
  * Décision d'autorisation de l'émetteur, identifiée par le {@code transactionId} généré par l'acquéreur (clé
- * primaire = idempotence). Elle naît EN_ATTENTE et chaque changement de statut passe par
- * {@link TransactionStatus#transitionTo} (409 TRANSITION_INTERDITE sinon). La réponse envoyée au switch est
- * reconstruite à partir de ces colonnes : une demande rejouée reçoit exactement la même décision.
+ * primaire : une seule décision par transaction). Elle naît EN_ATTENTE et chaque changement de statut passe par
+ * {@link TransactionStatus#transitionTo} (409 ILLEGAL_TRANSITION sinon).
  */
 @Entity
 @Table(name = "authorizations")
@@ -56,14 +55,11 @@ public class Authorization {
     @Column(name = "merchant_id", nullable = false, length = 64, updatable = false)
     private String merchantId;
 
-    @Column(name = "merchant_name", length = 120, updatable = false)
-    private String merchantName;
-
     @Column(name = "merchant_country", length = 2, updatable = false)
     private String merchantCountry;
 
-    @Column(name = "request_hash", nullable = false, length = 64, updatable = false)
-    private String requestHash;
+    @Column(name = "merchant_category_code", length = 4, updatable = false)
+    private String merchantCategoryCode;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
@@ -72,6 +68,10 @@ public class Authorization {
     @Enumerated(EnumType.STRING)
     @Column(name = "refusal_code", length = 30)
     private RefusalCode refusalCode;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "decline_detail", length = 40)
+    private DeclineDetail declineDetail;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "pending_reason", length = 30)
@@ -88,6 +88,9 @@ public class Authorization {
 
     @Column(name = "captured_at")
     private Instant capturedAt;
+
+    @Column(name = "capture_operation_id")
+    private UUID captureOperationId;
 
     @Column(name = "requested_at", nullable = false, updatable = false)
     private Instant requestedAt;
@@ -107,8 +110,7 @@ public class Authorization {
 
     /** Demande reçue, décrite sans le PAN (seulement sa forme masquée). */
     public record Request(UUID transactionId, Money amount, String currency, Channel channel, String merchantId,
-                          String merchantName, String merchantCountry, String maskedPan, String requestHash,
-                          Instant requestedAt) {
+                          String merchantCountry, String merchantCategoryCode, String maskedPan, Instant requestedAt) {
     }
 
     /** Nouvelle autorisation EN_ATTENTE sur une carte connue. */
@@ -120,9 +122,10 @@ public class Authorization {
     }
 
     /** Demande arrivée après son reversal : enregistrée REFUSEE, sans carte ni débit. */
-    public static Authorization tombstoned(Request request, RefusalCode code, Instant now) {
+    public static Authorization tombstoned(Request request, Instant now) {
         Authorization authorization = fromRequest(request, now);
-        authorization.refuse(code, now);
+        authorization.refuse(new Refusal(RefusalCode.BANQUE_INDISPONIBLE, DeclineDetail.REVERSAL_ALREADY_RECEIVED),
+                now);
         return authorization;
     }
 
@@ -138,9 +141,8 @@ public class Authorization {
         authorization.currency = request.currency();
         authorization.channel = Objects.requireNonNull(request.channel(), "channel");
         authorization.merchantId = request.merchantId();
-        authorization.merchantName = request.merchantName();
         authorization.merchantCountry = request.merchantCountry();
-        authorization.requestHash = request.requestHash();
+        authorization.merchantCategoryCode = request.merchantCategoryCode();
         authorization.requestedAt = request.requestedAt().truncatedTo(ChronoUnit.MICROS);
         authorization.status = TransactionStatus.EN_ATTENTE;
         authorization.createdAt = now.truncatedTo(ChronoUnit.MICROS);
@@ -156,10 +158,11 @@ public class Authorization {
         respondedAt = now.truncatedTo(ChronoUnit.MICROS);
     }
 
-    /** EN_ATTENTE → REFUSEE, avec le code de refus commun. */
-    public void refuse(RefusalCode code, Instant now) {
+    /** EN_ATTENTE → REFUSEE. */
+    public void refuse(Refusal refusal, Instant now) {
         status = status.transitionTo(TransactionStatus.REFUSEE);
-        refusalCode = Objects.requireNonNull(code, "code");
+        refusalCode = refusal.code();
+        declineDetail = refusal.detail();
         pendingReason = null;
         respondedAt = now.truncatedTo(ChronoUnit.MICROS);
     }
@@ -168,39 +171,34 @@ public class Authorization {
      * Reversal ou annulation : EN_ATTENTE (OTP non saisi) ou AUTORISEE → ANNULEE. La provision éventuelle est
      * libérée par l'appelant, dans la même transaction.
      */
-    public void cancel(Instant now) {
+    public void cancel() {
         status = status.transitionTo(TransactionStatus.ANNULEE);
         pendingReason = null;
-        respondedAt = now.truncatedTo(ChronoUnit.MICROS);
     }
 
     /**
-     * Capture : AUTORISEE → CAPTUREE, pour un montant inférieur ou égal au montant autorisé (une seule capture).
-     * La provision est consommée et le reliquat libéré par l'appelant, dans la même transaction.
+     * Capture totale : AUTORISEE → CAPTUREE. La provision est consommée par l'appelant, dans la même transaction.
      *
-     * @return le reliquat de provision à libérer (éventuellement zéro)
+     * @param operationId identifiant de l'opération chez l'acquéreur, repris par la compensation
      */
-    public Money capture(Money captured, Instant now) {
-        Objects.requireNonNull(captured, "captured");
-        if (!captured.isPositive()) {
-            throw new IllegalArgumentException("Le montant capturé est strictement positif");
+    public void capture(UUID operationId, Money captured, Instant now) {
+        TransactionStatus next = status.transitionTo(TransactionStatus.CAPTUREE);
+        if (!getAmount().equals(captured)) {
+            throw new InvalidAmountException("Capture totale uniquement : le montant autorisé est de " + getAmount()
+                    + " MAD");
         }
-        if (captured.isGreaterThan(getAmount())) {
-            throw new AmountAboveAuthorizedException("Capture de " + captured + " MAD refusée : seuls "
-                    + getAmount() + " MAD ont été autorisés");
-        }
-        status = status.transitionTo(TransactionStatus.CAPTUREE);
-        capturedAmount = captured.toCents();
+        status = next;
+        captureOperationId = Objects.requireNonNull(operationId, "operationId");
+        capturedAmount = amount;
         capturedAt = now.truncatedTo(ChronoUnit.MICROS);
-        return getAmount().minus(captured);
     }
 
     /**
-     * Remboursement de {@code refund} : la somme des remboursements reste ≤ montant capturé (sinon 422
-     * REMBOURSEMENT_EXCESSIF). Total atteint : CAPTUREE → REMBOURSEE ; partiel : reste CAPTUREE. L'appelant tient
+     * Remboursement de {@code refund} : la somme des remboursements reste ≤ montant capturé (sinon 409
+     * REFUND_EXCEEDS_REMAINING). Total atteint : CAPTUREE → REMBOURSEE ; partiel : reste CAPTUREE. L'appelant tient
      * le verrou du transactionId et crédite le compte dans la même transaction.
      */
-    public void refund(Money refund, Instant now) {
+    public void refund(Money refund) {
         Objects.requireNonNull(refund, "refund");
         if (!refund.isPositive()) {
             throw new IllegalArgumentException("Le montant remboursé est strictement positif");
@@ -217,12 +215,6 @@ public class Authorization {
         if (refundedAmount == capturedAmount) {
             status = status.transitionTo(TransactionStatus.REMBOURSEE);
         }
-        respondedAt = now.truncatedTo(ChronoUnit.MICROS);
-    }
-
-    /** Vrai si la transaction a été capturée (CAPTUREE, ou REMBOURSEE ensuite). */
-    public boolean isCaptured() {
-        return capturedAt != null;
     }
 
     /** Paiement en ligne : reste EN_ATTENTE jusqu'à la vérification de l'OTP (aucune provision posée). */
@@ -236,11 +228,6 @@ public class Authorization {
 
     public boolean isAwaitingOtp() {
         return status == TransactionStatus.EN_ATTENTE && pendingReason == PendingReason.OTP_REQUIRED;
-    }
-
-    /** Vrai si la demande rejouée est la même que celle enregistrée (sinon 409 IDEMPOTENCY_CONFLICT). */
-    public boolean isSameRequest(String otherRequestHash) {
-        return requestHash.equals(otherRequestHash);
     }
 
     public UUID getTransactionId() {
@@ -275,12 +262,12 @@ public class Authorization {
         return merchantId;
     }
 
-    public String getMerchantName() {
-        return merchantName;
-    }
-
     public String getMerchantCountry() {
         return merchantCountry;
+    }
+
+    public String getMerchantCategoryCode() {
+        return merchantCategoryCode;
     }
 
     public TransactionStatus getStatus() {
@@ -289,6 +276,10 @@ public class Authorization {
 
     public RefusalCode getRefusalCode() {
         return refusalCode;
+    }
+
+    public DeclineDetail getDeclineDetail() {
+        return declineDetail;
     }
 
     public PendingReason getPendingReason() {
@@ -311,6 +302,10 @@ public class Authorization {
         return capturedAt;
     }
 
+    public UUID getCaptureOperationId() {
+        return captureOperationId;
+    }
+
     public Instant getRequestedAt() {
         return requestedAt;
     }
@@ -319,6 +314,7 @@ public class Authorization {
         return createdAt;
     }
 
+    /** Date de la décision de paiement ; une capture, une annulation ou un remboursement ne la changent pas. */
     public Instant getRespondedAt() {
         return respondedAt;
     }

@@ -25,11 +25,11 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.test.web.servlet.MockMvc;
 
-import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.domain.Channel;
 import com.cartati.issuer.dto.CardData;
 import com.cartati.issuer.dto.IssuerAuthorizationRequest;
+import com.cartati.issuer.dto.MerchantData;
 import com.cartati.issuer.dto.TopupRequest;
 import com.cartati.issuer.exception.KycCeilingExceededException;
 import com.cartati.issuer.support.IssuerFixtures;
@@ -77,8 +77,8 @@ class PrepaidConcurrencyIntegrationTest extends PostgresIntegrationTest {
                 prepaidService.topUp(card.cardId(), new TopupRequest(UUID.randomUUID(), 10_000L, null));
                 return null;
             }));
-            tasks.add(() -> authorizationService.authorize(payment(card, 15_000)).response().status()
-                    == TransactionStatus.AUTORISEE);
+            tasks.add(() -> fixtures.json(authorizationService.authorize(payment(card, 15_000)).body())
+                    .get("status").asText().equals("AUTORISEE"));
         }
         List<Boolean> results = runConcurrently(tasks);
 
@@ -134,9 +134,9 @@ class PrepaidConcurrencyIntegrationTest extends PostgresIntegrationTest {
     }
 
     private IssuerAuthorizationRequest payment(IssuedCard card, long amount) {
-        return new IssuerAuthorizationRequest(UUID.randomUUID(), amount, "MAD", Channel.POS, "M-PREP", "Epicerie",
-                "MA", new CardData(card.pan(), card.expiryMonth(), card.expiryYear(), card.cvv()), false,
-                Instant.now());
+        return new IssuerAuthorizationRequest(UUID.randomUUID(), Channel.POS, amount, "MAD",
+                new MerchantData("M-PREP", "MA", "5411"),
+                new CardData(card.pan(), card.expiryMonth(), card.expiryYear(), card.cvv()), null, null, Instant.now());
     }
 
     /** La recharge lit l'appelant dans le contexte de sécurité, propre à chaque thread : un agent pour la tâche. */

@@ -3,7 +3,6 @@ package com.cartati.issuer.service;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.Optional;
 import java.util.UUID;
 
 import org.slf4j.Logger;
@@ -12,17 +11,22 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.cartati.issuer.common.money.Money;
+import com.cartati.issuer.crypto.CardDigests;
 import com.cartati.issuer.domain.Account;
 import com.cartati.issuer.domain.AccountStatus;
 import com.cartati.issuer.domain.Authorization;
 import com.cartati.issuer.domain.CardType;
 import com.cartati.issuer.domain.CreditedAccount;
 import com.cartati.issuer.domain.LedgerEntryType;
+import com.cartati.issuer.domain.OperationType;
 import com.cartati.issuer.domain.Refund;
-import com.cartati.issuer.dto.RefundResponse;
+import com.cartati.issuer.dto.AuthorizationOperationResponse;
 import com.cartati.issuer.exception.AccountNotFoundException;
 import com.cartati.issuer.exception.IdempotencyConflictException;
 import com.cartati.issuer.exception.TransactionNotFoundException;
+import com.cartati.issuer.idempotency.IdempotentExecutor;
+import com.cartati.issuer.idempotency.IdempotentOperation;
+import com.cartati.issuer.idempotency.IdempotentResponse;
 import com.cartati.issuer.repository.AccountRepository;
 import com.cartati.issuer.repository.AuthorizationRepository;
 import com.cartati.issuer.repository.CardRepository;
@@ -30,14 +34,13 @@ import com.cartati.issuer.repository.RefundRepository;
 import com.cartati.issuer.repository.TransactionLock;
 
 /**
- * Remboursement total ou partiel d'une transaction capturée, idempotent sur le refundId.
+ * Remboursement total ou partiel d'une transaction capturée, idempotent sur l'operationId.
  * <ol>
  *   <li>verrou du transactionId : deux remboursements simultanés de la même transaction sont traités l'un après
  *       l'autre, la somme ≤ capturé est donc contrôlée sur un total à jour (jamais dépassée) ;</li>
- *   <li>refundId déjà appliqué : même transaction et même montant → réponse rejouée, sinon 409 ;</li>
  *   <li>compte crédité : celui de la carte ; une virtuelle n'a pas de solde propre (son compte de financement) ;
  *       une prépayée close crédite le compte qui a reçu son solde à la clôture (TRANSFER_IN, clé cardId) ;</li>
- *   <li>mouvement REFUND (clé refundId) + crédit atomique, puis REMBOURSEE si le total capturé est atteint.</li>
+ *   <li>mouvement REFUND (clé operationId) + crédit atomique, puis REMBOURSEE si le total capturé est atteint.</li>
  * </ol>
  */
 @Service
@@ -51,61 +54,53 @@ public class RefundService {
     private final CardRepository cardRepository;
     private final AccountRepository accountRepository;
     private final TransactionLock transactionLock;
+    private final IdempotentExecutor idempotency;
+    private final CardDigests digests;
     private final LedgerWriter ledger;
     private final Clock clock;
 
     public RefundService(AuthorizationRepository authorizationRepository, RefundRepository refundRepository,
                          CardRepository cardRepository, AccountRepository accountRepository,
-                         TransactionLock transactionLock, LedgerWriter ledger, Clock clock) {
+                         TransactionLock transactionLock, IdempotentExecutor idempotency, CardDigests digests,
+                         LedgerWriter ledger, Clock clock) {
         this.authorizationRepository = authorizationRepository;
         this.refundRepository = refundRepository;
         this.cardRepository = cardRepository;
         this.accountRepository = accountRepository;
         this.transactionLock = transactionLock;
+        this.idempotency = idempotency;
+        this.digests = digests;
         this.ledger = ledger;
         this.clock = clock;
     }
 
-    /** @param replayed vrai si ce refundId avait déjà été appliqué (réponse rejouée) */
-    public record Result(RefundResponse response, boolean replayed) {
+    @Transactional
+    public IdempotentResponse refund(UUID transactionId, UUID operationId, long amountCents, String reason) {
+        return idempotency.execute(IdempotentOperation.REFUND, operationId.toString(),
+                digests.requestHash(transactionId, operationId, amountCents, reason),
+                () -> apply(transactionId, operationId, Money.ofCents(amountCents), reason));
     }
 
-    @Transactional
-    public Result refund(UUID refundId, UUID transactionId, long amountCents) {
+    private AuthorizationOperationResponse apply(UUID transactionId, UUID operationId, Money amount, String reason) {
         transactionLock.lock(transactionId);
-        Money amount = Money.ofCents(amountCents);
-        Optional<Refund> existing = refundRepository.findById(refundId);
-        if (existing.isPresent()) {
-            return replay(existing.get(), transactionId, amount);
-        }
         Authorization authorization = authorizationRepository.findById(transactionId)
                 .orElseThrow(TransactionNotFoundException::new);
+        if (refundRepository.existsById(operationId)) {
+            // Appliqué avant l'existence des réponses stockées
+            throw new IdempotencyConflictException();
+        }
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        authorization.refund(amount, now);
+        authorization.refund(amount);
         Target target = target(authorization);
         // L'UPDATE du compte (clearAutomatically) détache l'autorisation : save() la fusionne ensuite
-        ledger.refund(target.accountId(), amount, refundId, transactionId);
+        ledger.refund(target.accountId(), amount, operationId, transactionId);
         authorization = authorizationRepository.saveAndFlush(authorization);
-        Refund refund = refundRepository.saveAndFlush(
-                Refund.create(refundId, authorization, amount, target.accountId(), target.kind(), now));
+        refundRepository.saveAndFlush(
+                Refund.create(operationId, authorization, amount, target.accountId(), target.kind(), reason, now));
         log.info("Remboursement de {} MAD ({} / {} MAD capturés) sur {} : {}", amount,
                 authorization.getRefundedAmount(), authorization.getCapturedAmount(), target.kind(),
                 authorization.getStatus());
-        return new Result(RefundResponse.of(refund), false);
-    }
-
-    /** Une demande concurrente avec le même refundId a gagné (clé primaire) : rejeu ou conflit. */
-    public Result replayAfterRace(UUID refundId, UUID transactionId, long amountCents) {
-        Refund refund = refundRepository.findById(refundId).orElseThrow(IdempotencyConflictException::new);
-        return replay(refund, transactionId, Money.ofCents(amountCents));
-    }
-
-    private static Result replay(Refund refund, UUID transactionId, Money amount) {
-        if (!refund.isSameRequest(transactionId, amount)) {
-            throw new IdempotencyConflictException();
-        }
-        log.info("Remboursement déjà appliqué : réponse rejouée");
-        return new Result(RefundResponse.of(refund), true);
+        return AuthorizationOperationResponse.of(OperationType.REFUND, operationId, authorization, now);
     }
 
     private record Target(UUID accountId, CreditedAccount kind) {

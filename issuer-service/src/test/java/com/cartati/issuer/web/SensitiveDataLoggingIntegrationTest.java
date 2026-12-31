@@ -1,15 +1,17 @@
 package com.cartati.issuer.web;
 
 import static com.cartati.issuer.support.IssuerFixtures.authorizationBody;
+import static com.cartati.issuer.support.IssuerFixtures.walletBody;
 import static com.cartati.issuer.support.TestJwt.client;
-import static com.cartati.issuer.support.TestJwt.service;
+import static com.cartati.issuer.support.TestJwt.switchClient;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -23,9 +25,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
-import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.ResultActions;
 
 import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.support.IssuerFixtures;
@@ -39,7 +40,7 @@ import ch.qos.logback.core.read.ListAppender;
 
 /**
  * Piège « PAN / CVV / OTP dans les logs ». Deux niveaux de preuve sur tout le parcours (autorisation, rejeu,
- * conflit, erreurs de validation, OTP faux, renvoi, OTP juste) :
+ * conflit, erreurs de validation, OTP faux, rejeu, OTP juste, capture, annulation, remboursement) :
  * <ul>
  *   <li>événements BRUTS (appender branché sur le logger racine, avant le convertisseur de masquage de
  *       commons) : le code ne journalise jamais ces données, il ne compte pas sur le masquage ;</li>
@@ -55,6 +56,9 @@ class SensitiveDataLoggingIntegrationTest extends PostgresIntegrationTest {
     private MockMvc mvc;
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     private IssuerFixtures fixtures;
     private ListAppender<ILoggingEvent> appender;
@@ -90,28 +94,36 @@ class SensitiveDataLoggingIntegrationTest extends PostgresIntegrationTest {
         // Requêtes invalides qui contiennent le PAN : validation, montant décimal, carte inconnue, CVV faux
         UUID invalid = UUID.randomUUID();
         fixtures.authorize(invalid, authorizationBody(invalid, card.pan(), null, card.expiryMonth(),
-                card.expiryYear(), 1_000, "POS")).andExpect(status().isBadRequest());
+                card.expiryYear(), 1_000, "ECOMMERCE")).andExpect(status().isBadRequest());
         fixtures.authorize(invalid, authorizationBody(invalid, card, 1_000, "POS").replace("\"amount\":1000",
                 "\"amount\":10.5")).andExpect(status().isBadRequest());
-        String unknownPan = "4532109999999999";
+        String unknownPan = "4532109999999996";
         fixtures.authorize(invalid, authorizationBody(invalid, unknownPan, "123", 1, 2030, 1_000, "POS"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isBadRequest());
         UUID badCvv = UUID.randomUUID();
         fixtures.authorize(badCvv, authorizationBody(badCvv, card.pan(), card.cvv().equals("000") ? "111" : "000",
                 card.expiryMonth(), card.expiryYear(), 1_000, "POS"))
-                .andExpect(jsonPath("$.refusalCode").value("FRAUDE_SUSPECTEE"));
+                .andExpect(jsonPath("$.declineCode").value("FRAUDE_SUSPECTEE"));
 
-        // Paiement en ligne : OTP faux, renvoi, OTP juste
+        // Paiement en ligne : OTP faux, le même renvoyé, OTP juste
         UUID online = UUID.randomUUID();
         fixtures.authorize(online, card, 5_000, "ECOMMERCE").andExpect(jsonPath("$.status").value("EN_ATTENTE"));
         otps.add(latestOtp(card));
-        verify(online, otps.get(0).equals("000000") ? "111111" : "000000")
-                .andExpect(jsonPath("$.otpAttemptsLeft").value(2));
-        mvc.perform(post("/api/issuer/otp/challenge").with(service()).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"transactionId\":\"" + online + "\"}")).andExpect(status().isOk());
-        otps.add(latestOtp(card));
-        verify(online, otps.get(1)).andExpect(jsonPath("$.status").value("AUTORISEE"));
-        verify(online, "12345").andExpect(status().isBadRequest());
+        String wrong = otps.get(0).equals("000000") ? "111111" : "000000";
+        fixtures.verifyOtp(online, wrong).andExpect(jsonPath("$.otpAttemptsRemaining").value(2));
+        fixtures.verifyOtp(online, wrong).andExpect(jsonPath("$.otpAttemptsRemaining").value(2));
+        fixtures.verifyOtp(online, otps.get(0)).andExpect(jsonPath("$.status").value("AUTORISEE"));
+        fixtures.verifyOtp(online, "12345").andExpect(status().isBadRequest());
+
+        // Suite du paiement en magasin, paiement par référence, annulation
+        fixtures.capture(pos, 3_000).andExpect(status().isOk());
+        fixtures.refund(UUID.randomUUID(), pos, 1_000).andExpect(status().isOk());
+        fixtures.cancel(UUID.randomUUID(), online).andExpect(status().isOk());
+        String cardRef = jdbc.queryForObject("SELECT card_ref FROM cards WHERE id = ?", String.class, card.cardId());
+        UUID wallet = UUID.randomUUID();
+        fixtures.authorize(wallet, walletBody(wallet, cardRef, 2_000))
+                .andExpect(jsonPath("$.status").value("AUTORISEE"));
+        mvc.perform(get("/api/issuer/authorizations/" + wallet).with(switchClient())).andExpect(status().isOk());
 
         List<String> raw = rawEvents();
         assertThat(raw).isNotEmpty();
@@ -127,6 +139,36 @@ class SensitiveDataLoggingIntegrationTest extends PostgresIntegrationTest {
         assertThat(console).doesNotContain(card.pan()).doesNotContain(unknownPan);
         assertThat(cvvLeak.matcher(console).find()).isFalse();
         otps.forEach(otp -> assertThat(console).doesNotContain(otp));
+
+        assertNothingInClearInDatabase(card, otps, List.of(pos, badCvv, online, wallet));
+    }
+
+    /**
+     * Toutes les tables, BYTEA compris (PostgreSQL les écrit en hexadécimal). Le PAN est cherché partout ; l'OTP et le
+     * CVV, trop courts pour être cherchés dans les lignes des autres tests, dans celles de ce parcours.
+     */
+    private void assertNothingInClearInDatabase(IssuedCard card, List<String> otps, List<UUID> transactions) {
+        List<String> tables = jdbc.queryForList("SELECT table_name FROM information_schema.tables "
+                + "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'", String.class);
+        assertThat(tables).contains("idempotency_records", "notifications", "authorizations", "cards");
+        // Un champ JSON "cvv" (guillemets doublés par t::text), ou sa valeur ; pas le code INVALID_CVV
+        Pattern cvvStored = Pattern.compile("(?i)\"cvv\"+\\s*:|cvv\\W{0,6}" + card.cvv() + "(?!\\d)");
+        int journeyRows = 0;
+        for (String table : tables) {
+            for (String row : jdbc.queryForList("SELECT t::text FROM " + table + " t", String.class)) {
+                assertThat(row).as(table).doesNotContain(card.pan()).doesNotContain(hex(card.pan()));
+                if (transactions.stream().anyMatch(id -> row.contains(id.toString()))) {
+                    journeyRows++;
+                    otps.forEach(otp -> assertThat(row).as(table).doesNotContain(otp).doesNotContain(hex(otp)));
+                    assertThat(cvvStored.matcher(row).find()).as("CVV dans %s", table).isFalse();
+                }
+            }
+        }
+        assertThat(journeyRows).isPositive();
+    }
+
+    private static String hex(String clear) {
+        return HexFormat.of().formatHex(clear.getBytes(StandardCharsets.US_ASCII));
     }
 
     /** Message mis en forme, arguments, MDC et exceptions (avec leurs causes) de chaque événement brut. */
@@ -146,11 +188,6 @@ class SensitiveDataLoggingIntegrationTest extends PostgresIntegrationTest {
             lines.add(line.toString());
         }
         return lines;
-    }
-
-    private ResultActions verify(UUID transactionId, String otp) throws Exception {
-        return mvc.perform(post("/api/issuer/otp/verify").with(service()).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"transactionId\":\"" + transactionId + "\",\"otp\":\"" + otp + "\"}"));
     }
 
     private String latestOtp(IssuedCard card) throws Exception {

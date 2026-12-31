@@ -11,7 +11,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
@@ -26,13 +25,12 @@ import com.cartati.issuer.support.IssuerFixtures.IssuedCard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
- * API porteur et back-office (contrats v1.6.0, CFL-84) : chaque requête et réponse validée contre issuer.yaml,
+ * API porteur et back-office (CFL-84) : chaque requête et réponse validée contre issuer-service.yaml,
  * c'est la garantie que les clients générés du front (app porteur) correspondent au service.
  */
-@Disabled("Contrat absent du dépôt : issuer.yaml")
 class CardholderApiContractTest extends PostgresIntegrationTest {
 
-    private static final OpenApiInteractionValidator ISSUER = Contracts.validator("issuer.yaml");
+    private static final OpenApiInteractionValidator ISSUER = Contracts.validator("issuer-service.yaml");
 
     @Autowired
     private MockMvc mvc;

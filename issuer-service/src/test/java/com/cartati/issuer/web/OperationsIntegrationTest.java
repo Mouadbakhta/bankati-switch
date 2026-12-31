@@ -48,13 +48,13 @@ class OperationsIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.totalElements").value(2))
                 .andExpect(jsonPath("$.content[0].transactionId").value(refused.toString()))
                 .andExpect(jsonPath("$.content[0].status").value("REFUSEE"))
-                .andExpect(jsonPath("$.content[0].refusalCode").isNotEmpty())
+                .andExpect(jsonPath("$.content[0].declineCode").isNotEmpty())
                 .andExpect(jsonPath("$.content[1].transactionId").value(captured.toString()))
                 .andExpect(jsonPath("$.content[1].type").value("PAYMENT"))
                 .andExpect(jsonPath("$.content[1].amount").value(12_000))
                 .andExpect(jsonPath("$.content[1].capturedAmount").value(12_000))
                 .andExpect(jsonPath("$.content[1].refundedAmount").value(2_000))
-                .andExpect(jsonPath("$.content[1].merchantId").isNotEmpty())
+                .andExpect(jsonPath("$.content[1].merchantId").value("M-0001"))
                 .andExpect(jsonPath("$.content[1].maskedPan").value(org.hamcrest.Matchers.containsString("******")))
                 .andExpect(jsonPath("$.content[1].cardId").value(card.cardId().toString()));
 

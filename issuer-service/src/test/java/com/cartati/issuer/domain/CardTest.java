@@ -32,6 +32,7 @@ class CardTest {
         assertThat(card.getStatus()).isEqualTo(CardStatus.ACTIVE);
         assertThat(card.getType()).isEqualTo(CardType.CLASSIC);
         assertThat(card.getDailyLimit()).isEqualTo(Money.ofCents(500_000));
+        assertThat(card.getCardRef()).matches("cr_[0-9a-f]{32}").isNotEqualTo(card().getCardRef());
         assertThat(card.toString()).doesNotContain("hhhh").contains("453210******7897");
     }
 

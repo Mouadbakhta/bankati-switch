@@ -36,7 +36,7 @@ class TransactionStatusTest {
             } else {
                 assertThatThrownBy(() -> from.transitionTo(to)).as("%s → %s", from, to)
                         .isInstanceOfSatisfying(IllegalTransitionException.class, e -> {
-                            assertThat(e.getCode()).isEqualTo("TRANSITION_INTERDITE");
+                            assertThat(e.getCode()).isEqualTo("ILLEGAL_TRANSITION");
                             assertThat(e.getStatus()).isEqualTo(HttpStatus.CONFLICT);
                         });
             }

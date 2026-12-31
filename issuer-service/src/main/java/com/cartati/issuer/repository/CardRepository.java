@@ -45,4 +45,9 @@ public interface CardRepository extends JpaRepository<Card, UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT c FROM Card c WHERE c.panHash = :panHash")
     Optional<Card> findByPanHashForUpdate(@Param("panHash") String panHash);
+
+    /** Même verrou, la carte étant désignée par sa référence (paiement WALLET). */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT c FROM Card c WHERE c.cardRef = :cardRef")
+    Optional<Card> findByCardRefForUpdate(@Param("cardRef") String cardRef);
 }

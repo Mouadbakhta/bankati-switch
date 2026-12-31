@@ -4,7 +4,7 @@ import java.security.SecureRandom;
 
 import org.springframework.stereotype.Component;
 
-/** Code d'autorisation à 6 caractères [A-Z0-9] (contrat : authorizationCode), tiré par SecureRandom. */
+/** Code d'autorisation à 6 caractères [A-Z0-9], tiré par SecureRandom. */
 @Component
 public class AuthorizationCodeGenerator {
 

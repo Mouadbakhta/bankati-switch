@@ -10,7 +10,7 @@ import com.cartati.issuer.common.error.CartatiExceptionHandler;
 
 /**
  * Toutes les erreurs deviennent un ProblemDetail avec un {@code code} stable (voir CartatiExceptionHandler) :
- * sous-classes de BusinessException, VALIDATION_ERROR, MALFORMED_REQUEST (ex. montant décimal), INTERNAL_ERROR.
+ * sous-classes de BusinessException, INVALID_REQUEST, INVALID_AMOUNT (ex. montant décimal), INTERNAL_ERROR...
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler extends CartatiExceptionHandler {

@@ -27,7 +27,7 @@ public record CartatiPrincipal(String subject, Set<String> authorities) {
         return authorities.contains(ROLE_PREFIX + role);
     }
 
-    /** Identifiant de l'utilisateur ; vide pour un service, dont le sujet est un nom ({@code switch-service}). */
+    /** Identifiant de l'utilisateur ; vide si le sujet n'est pas un UUID. */
     public Optional<UUID> userId() {
         try {
             return Optional.of(UUID.fromString(subject));

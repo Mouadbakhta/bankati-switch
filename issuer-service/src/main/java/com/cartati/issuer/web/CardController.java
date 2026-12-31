@@ -28,7 +28,6 @@ import com.cartati.issuer.dto.IssuedCardResponse;
 import com.cartati.issuer.dto.RevealedCardResponse;
 import com.cartati.issuer.dto.TopupRequest;
 import com.cartati.issuer.dto.TopupResponse;
-import com.cartati.issuer.dto.WalletProvisioningRequest;
 import com.cartati.issuer.dto.WalletTokenResponse;
 import com.cartati.issuer.service.CardRevealService;
 import com.cartati.issuer.service.CardService;
@@ -144,11 +143,9 @@ public class CardController {
 
     @PostMapping("/cards/{id}/wallet")
     @PreAuthorize("hasRole('CLIENT')")
-    @Operation(summary = "Ajouter sa carte active au portefeuille mobile (token du token-service) ; idempotent "
-            + "par carte et appareil")
-    public ResponseEntity<WalletTokenResponse> addToWallet(@PathVariable UUID id,
-                                                           @Valid @RequestBody WalletProvisioningRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(walletService.addToWallet(id, request.deviceId()));
+    @Operation(summary = "Ajouter sa carte active au portefeuille mobile (token du token-service)")
+    public ResponseEntity<WalletTokenResponse> addToWallet(@PathVariable UUID id) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(walletService.addToWallet(id));
     }
 
     @PostMapping("/cards/{id}/reveal")

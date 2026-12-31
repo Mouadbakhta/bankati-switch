@@ -15,8 +15,7 @@ import jakarta.persistence.Version;
 
 /**
  * Défi OTP d'une autorisation en ligne. Ne contient que l'empreinte du code. Règles : durée de vie limitée,
- * {@code maxAttempts} essais au total (un renvoi change le code mais ne rend pas d'essai), comparaison à temps
- * constant.
+ * {@code maxAttempts} essais au total, comparaison à temps constant.
  */
 @Entity
 @Table(name = "otp_challenges")
@@ -73,16 +72,6 @@ public class OtpChallenge {
         challenge.createdAt = now.truncatedTo(ChronoUnit.MICROS);
         challenge.updatedAt = challenge.createdAt;
         return challenge;
-    }
-
-    /** Nouveau code : l'ancien est invalidé, les essais restants sont conservés. */
-    public void renew(String newOtpHash, Instant newExpiresAt, Instant now) {
-        if (attemptsLeft == 0) {
-            throw new IllegalStateException("Plus aucun essai : le défi est terminé");
-        }
-        otpHash = Objects.requireNonNull(newOtpHash, "newOtpHash");
-        expiresAt = newExpiresAt.truncatedTo(ChronoUnit.MICROS);
-        updatedAt = now.truncatedTo(ChronoUnit.MICROS);
     }
 
     /** Un essai : consomme un essai s'il est faux. Un code expiré est refusé même s'il est juste. */

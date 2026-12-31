@@ -5,9 +5,10 @@ import java.util.UUID;
 
 import org.slf4j.MDC;
 
-/** Identifiant de la transaction en cours : en-tête HTTP et Kafka, et clé du MDC ({@code tx=} dans les logs). */
+/** Identifiant de la transaction en cours : clé du MDC ({@code tx=} dans les logs) et en-tête Kafka. */
 public final class TransactionContext {
 
+    /** En-tête des messages Kafka seulement : le contrat HTTP n'en a pas. */
     public static final String HEADER = "X-Transaction-Id";
     static final String MDC_KEY = "transactionId";
 
@@ -19,6 +20,19 @@ public final class TransactionContext {
         String previous = MDC.get(MDC_KEY);
         MDC.put(MDC_KEY, transactionId.toString());
         return new Scope(previous);
+    }
+
+    /** Pour toute la requête HTTP en cours, réponse d'erreur comprise : {@link RequestContextFilter} nettoie. */
+    public static void set(UUID transactionId) {
+        MDC.put(MDC_KEY, transactionId.toString());
+    }
+
+    public static Optional<String> current() {
+        return Optional.ofNullable(MDC.get(MDC_KEY));
+    }
+
+    static void clear() {
+        MDC.remove(MDC_KEY);
     }
 
     /** Identifiant lu dans un en-tête ; vide s'il est absent ou n'est pas un UUID. */

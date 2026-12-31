@@ -3,9 +3,15 @@ package com.cartati.issuer.common.security;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
-/** Sécurité du service (préfixe {@code cartati.security}). */
+/**
+ * Sécurité du service (préfixe {@code cartati.security}).
+ *
+ * @param switchClientSecret secret présenté par le switch ({@code SWITCH_SERVICE_CLIENT_SECRET})
+ * @param issuerClientSecret secret présenté par l'émetteur à ses appels sortants ({@code ISSUER_SERVICE_CLIENT_SECRET})
+ */
 @ConfigurationProperties("cartati.security")
-public record CartatiSecurityProperties(@DefaultValue Jwt jwt, @DefaultValue ServiceToken serviceToken) {
+public record CartatiSecurityProperties(@DefaultValue Jwt jwt, @DefaultValue("") String switchClientSecret,
+                                        @DefaultValue("") String issuerClientSecret) {
 
     /**
      * Vérification de la signature des JWT (RS256) : l'une des deux valeurs est obligatoire.
@@ -16,12 +22,8 @@ public record CartatiSecurityProperties(@DefaultValue Jwt jwt, @DefaultValue Ser
     public record Jwt(String jwkSetUri, String publicKey) {
     }
 
-    /** Jeton de service des appels sortants (OAuth2 client credentials) ; sans {@code tokenUri}, aucun jeton. */
-    public record ServiceToken(String tokenUri, String clientId, String clientSecret) {
-
-        @Override
-        public String toString() {
-            return "ServiceToken[tokenUri=" + tokenUri + ", clientId=" + clientId + ", clientSecret=***]";
-        }
+    @Override
+    public String toString() {
+        return "CartatiSecurityProperties[jwt=" + jwt + ", secrets=***]";
     }
 }

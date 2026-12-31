@@ -17,10 +17,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.common.transaction.TransactionStatus;
-import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.exception.RefundExceedsCapturedException;
+import com.cartati.issuer.idempotency.IdempotentResponse;
 import com.cartati.issuer.repository.AccountRepository;
 import com.cartati.issuer.repository.AuthorizationRepository;
 import com.cartati.issuer.support.IssuerFixtures;
@@ -59,18 +60,18 @@ class RefundConcurrencyIntegrationTest extends PostgresIntegrationTest {
         UUID tx = fixtures.captured(card, 10_000);
         ExecutorService pool = Executors.newFixedThreadPool(THREADS);
         CountDownLatch start = new CountDownLatch(1);
-        List<Future<RefundService.Result>> results = new ArrayList<>();
+        List<Future<IdempotentResponse>> results = new ArrayList<>();
         try {
             for (int i = 0; i < THREADS; i++) {
                 results.add(pool.submit(() -> {
                     start.await();
-                    return refundService.refund(UUID.randomUUID(), tx, 3_000);
+                    return refundService.refund(tx, UUID.randomUUID(), 3_000, null);
                 }));
             }
             start.countDown();
             int accepted = 0;
             int excessive = 0;
-            for (Future<RefundService.Result> result : results) {
+            for (Future<IdempotentResponse> result : results) {
                 try {
                     result.get(10, TimeUnit.SECONDS);
                     accepted++;
@@ -98,22 +99,17 @@ class RefundConcurrencyIntegrationTest extends PostgresIntegrationTest {
         UUID refundId = UUID.randomUUID();
         ExecutorService pool = Executors.newFixedThreadPool(THREADS);
         CountDownLatch start = new CountDownLatch(1);
-        List<Future<RefundService.Result>> results = new ArrayList<>();
+        List<Future<IdempotentResponse>> results = new ArrayList<>();
         try {
             for (int i = 0; i < THREADS; i++) {
                 results.add(pool.submit(() -> {
                     start.await();
-                    return refundService.refund(refundId, tx, 4_000);
+                    return refundService.refund(tx, refundId, 4_000, null);
                 }));
             }
             start.countDown();
-            long fresh = 0;
-            for (Future<RefundService.Result> result : results) {
-                if (!result.get(10, TimeUnit.SECONDS).replayed()) {
-                    fresh++;
-                }
-            }
-            assertThat(fresh).isEqualTo(1);
+            CaptureConcurrencyIntegrationTest.assertExactlyOneProcessed(results,
+                    () -> refundService.refund(tx, refundId, 4_000, null));
         } finally {
             pool.shutdownNow();
         }

@@ -5,24 +5,24 @@ import java.util.UUID;
 
 import com.cartati.issuer.common.transaction.RefusalCode;
 import com.cartati.issuer.common.transaction.TransactionStatus;
+import com.cartati.issuer.domain.DeclineDetail;
 import com.cartati.issuer.domain.PendingReason;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**
- * Décision envoyée au switch (contrat : IssuerAuthorizationResponse). {@code refusalCode} si et seulement si
- * REFUSEE, {@code authorizationCode} si AUTORISEE, {@code pendingReason} + OTP si EN_ATTENTE. PAN masqué.
+ * Décision envoyée au switch (contrat ABC, section 5.1) : tous les champs sont toujours présents, {@code null} quand
+ * ils ne s'appliquent pas.
  */
-@JsonInclude(JsonInclude.Include.NON_NULL)
+@JsonInclude(JsonInclude.Include.ALWAYS)
 public record IssuerAuthorizationResponse(
         UUID transactionId,
         TransactionStatus status,
-        RefusalCode refusalCode,
+        RefusalCode declineCode,
+        DeclineDetail declineDetail,
         PendingReason pendingReason,
-        String authorizationCode,
-        long amount,
+        Integer otpAttemptsRemaining,
         String maskedPan,
-        Instant otpExpiresAt,
-        Integer otpAttemptsLeft,
-        Instant respondedAt
+        String issuerId,
+        Instant decidedAt
 ) {
 }

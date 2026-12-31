@@ -11,79 +11,66 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.cartati.issuer.common.money.Money;
-import com.cartati.issuer.common.transaction.IllegalTransitionException;
-import com.cartati.issuer.common.transaction.TransactionStatus;
+import com.cartati.issuer.crypto.CardDigests;
 import com.cartati.issuer.domain.Authorization;
-import com.cartati.issuer.dto.CaptureResponse;
-import com.cartati.issuer.exception.IdempotencyConflictException;
+import com.cartati.issuer.domain.OperationType;
+import com.cartati.issuer.dto.AuthorizationOperationResponse;
 import com.cartati.issuer.exception.TransactionNotFoundException;
+import com.cartati.issuer.idempotency.IdempotentExecutor;
+import com.cartati.issuer.idempotency.IdempotentOperation;
+import com.cartati.issuer.idempotency.IdempotentResponse;
 import com.cartati.issuer.repository.AuthorizationRepository;
 import com.cartati.issuer.repository.TransactionLock;
 
 /**
- * Capture d'une autorisation (débit définitif), idempotente sur le transactionId.
+ * Capture totale d'une autorisation (débit définitif), idempotente sur l'operationId.
  * <ol>
- *   <li>verrou du transactionId : une capture qui croise un reversal, une autre capture ou un remboursement est
- *       traitée avant ou après, jamais pendant ;</li>
- *   <li>AUTORISEE : montant ≤ autorisé (sinon 422), mouvements CAPTURE (+ RELEASE du reliquat) et UPDATE
- *       conditionnel du compte, puis CAPTUREE. La carte n'est pas relue : une carte expirée, bloquée ou close
- *       depuis l'autorisation reste capturable, la provision est déjà posée ;</li>
- *   <li>déjà capturée : même montant → réponse rejouée, autre montant → 409 IDEMPOTENCY_CONFLICT ;</li>
- *   <li>autre statut : 409 TRANSITION_INTERDITE ; inconnue : 404 TRANSACTION_INCONNUE.</li>
+ *   <li>verrou du transactionId : une capture qui croise un reversal, une annulation ou une autre capture est traitée
+ *       avant ou après, jamais pendant ;</li>
+ *   <li>AUTORISEE et montant autorisé : mouvement CAPTURE, provision consommée, puis CAPTUREE. La carte n'est pas
+ *       relue : expirée, bloquée ou close depuis l'autorisation, elle reste capturable, la provision est posée ;</li>
+ *   <li>autre statut : 409 ILLEGAL_TRANSITION ; autre montant : 400 INVALID_AMOUNT.</li>
  * </ol>
  */
 @Service
-@Transactional(readOnly = true)
 public class CaptureService {
 
     private static final Logger log = LoggerFactory.getLogger(CaptureService.class);
 
     private final AuthorizationRepository authorizationRepository;
     private final TransactionLock transactionLock;
+    private final IdempotentExecutor idempotency;
+    private final CardDigests digests;
     private final LedgerWriter ledger;
     private final Clock clock;
 
     public CaptureService(AuthorizationRepository authorizationRepository, TransactionLock transactionLock,
-                          LedgerWriter ledger, Clock clock) {
+                          IdempotentExecutor idempotency, CardDigests digests, LedgerWriter ledger, Clock clock) {
         this.authorizationRepository = authorizationRepository;
         this.transactionLock = transactionLock;
+        this.idempotency = idempotency;
+        this.digests = digests;
         this.ledger = ledger;
         this.clock = clock;
     }
 
-    /** @param replayed vrai si la transaction était déjà capturée de ce montant (réponse rejouée) */
-    public record Result(CaptureResponse response, boolean replayed) {
+    @Transactional
+    public IdempotentResponse capture(UUID transactionId, UUID operationId, long amountCents) {
+        return idempotency.execute(IdempotentOperation.CAPTURE, operationId.toString(),
+                digests.requestHash(transactionId, operationId, amountCents),
+                () -> apply(transactionId, operationId, Money.ofCents(amountCents)));
     }
 
-    @Transactional
-    public Result capture(UUID transactionId, long amountCents) {
+    private AuthorizationOperationResponse apply(UUID transactionId, UUID operationId, Money amount) {
         transactionLock.lock(transactionId);
-        Money amount = Money.ofCents(amountCents);
         Authorization authorization = authorizationRepository.findById(transactionId)
                 .orElseThrow(TransactionNotFoundException::new);
-        if (authorization.isCaptured()) {
-            if (!authorization.getCapturedAmount().equals(amount)) {
-                throw new IdempotencyConflictException();
-            }
-            log.info("Capture déjà faite ({} MAD) : réponse rejouée", amount);
-            return new Result(toResponse(authorization), true);
-        }
-        if (authorization.getStatus() != TransactionStatus.AUTORISEE) {
-            throw new IllegalTransitionException(authorization.getStatus(), TransactionStatus.CAPTUREE);
-        }
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        Money held = authorization.getAmount();
-        Money released = authorization.capture(amount, now);
+        authorization.capture(operationId, amount, now);
         // L'UPDATE du compte (clearAutomatically) détache l'autorisation : save() la fusionne ensuite
-        ledger.capture(authorization.getAccountId(), held, amount, transactionId);
+        ledger.capture(authorization.getAccountId(), amount, transactionId);
         authorization = authorizationRepository.saveAndFlush(authorization);
-        log.info("Capture de {} MAD sur {} MAD autorisés ({}), reliquat libéré {} MAD", amount, held,
-                authorization.getMaskedPan(), released);
-        return new Result(toResponse(authorization), false);
-    }
-
-    private static CaptureResponse toResponse(Authorization authorization) {
-        return new CaptureResponse(authorization.getTransactionId(), authorization.getStatus(),
-                authorization.getCapturedAmount().toCents(), authorization.getCapturedAt());
+        log.info("Capture de {} MAD ({})", amount, authorization.getMaskedPan());
+        return AuthorizationOperationResponse.of(OperationType.CAPTURE, operationId, authorization, now);
     }
 }

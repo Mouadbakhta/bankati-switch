@@ -103,6 +103,26 @@ class ReversalKafkaIntegrationTest extends KafkaIntegrationTest {
         assertThat(tombstoneRepository.existsById(transactionId)).isFalse();
     }
 
+    /** Sans events.yaml (lot 2) : seul l'effet du message est vérifié, pas son format. */
+    @Test
+    void a_reversal_event_cancels_the_authorization_and_releases_its_hold() throws Exception {
+        IssuedCard card = fixtures.cardWithBalance(50_000);
+        UUID transactionId = UUID.randomUUID();
+        fixtures.authorize(transactionId, card, 4_000, "POS").andExpect(jsonPath("$.status").value("AUTORISEE"));
+
+        publish(transactionId, objectMapper.writeValueAsString(new PaymentReversalRequested(UUID.randomUUID(),
+                PaymentReversalRequested.TYPE, transactionId, "BANK_C", "BANK_A", "M-0001",
+                ReversalReason.ISSUER_TIMEOUT, 4_000L, "MAD", 1, Instant.now(), Instant.now())));
+
+        await().atMost(Duration.ofSeconds(30)).until(() ->
+                authorizationRepository.findById(transactionId).orElseThrow().getStatus() == TransactionStatus.ANNULEE);
+        assertThat(records(CartatiTopics.PAYMENT_STATUS, transactionId, 1, Duration.ofSeconds(30))).singleElement()
+                .satisfies(ack -> assertThat(ack.value()).contains("\"reversalResult\":\"RELEASED\""));
+        var account = accountRepository.findById(card.accountId()).orElseThrow();
+        assertThat(account.getAvailable()).isEqualTo(Money.ofCents(50_000));
+        assertThat(account.getHeld()).isEqualTo(Money.ofCents(0));
+    }
+
     @Test
     void an_unreadable_reversal_goes_to_the_dead_letter_topic() throws Exception {
         UUID key = UUID.randomUUID();

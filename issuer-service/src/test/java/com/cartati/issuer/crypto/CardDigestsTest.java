@@ -37,4 +37,16 @@ class CardDigestsTest {
         assertThat(digests.cvvHash("4532109876543217", "123")).isNotEqualTo(hash);
         assertThat(hash).isNotEqualTo(digests.panHash(PAN));
     }
+
+    /** La même demande donne la même empreinte ; tout champ différent, déplacé ou absent en donne une autre. */
+    @Test
+    void request_hash_identifies_the_request_without_revealing_it() {
+        String hash = digests.requestHash("tx", 1_000L, PAN, "123", null);
+
+        assertThat(hash).matches("[0-9a-f]{64}").isEqualTo(digests.requestHash("tx", 1_000L, PAN, "123", null));
+        assertThat(digests.requestHash("tx", 1_001L, PAN, "123", null)).isNotEqualTo(hash);
+        assertThat(digests.requestHash("tx", 1_000L, PAN, null, "123")).isNotEqualTo(hash);
+        assertThat(digests.requestHash("ab", "c")).isNotEqualTo(digests.requestHash("a", "bc"));
+        assertThat(digests.requestHash("é")).isNotEqualTo(digests.requestHash("è"));
+    }
 }

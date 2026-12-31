@@ -1,11 +1,7 @@
 package com.cartati.issuer.service;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.YearMonth;
-import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -15,19 +11,27 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.cartati.issuer.common.card.PanMasker;
+import com.cartati.issuer.common.error.InvalidRequestException;
 import com.cartati.issuer.common.money.Money;
-import com.cartati.issuer.common.transaction.RefusalCode;
+import com.cartati.issuer.config.IssuerProperties;
 import com.cartati.issuer.crypto.CardDigests;
 import com.cartati.issuer.domain.Authorization;
 import com.cartati.issuer.domain.Card;
 import com.cartati.issuer.domain.Channel;
+import com.cartati.issuer.domain.DeclineDetail;
 import com.cartati.issuer.domain.OtpChallenge;
+import com.cartati.issuer.domain.Refusal;
+import com.cartati.issuer.dto.AuthorizationStateResponse;
 import com.cartati.issuer.dto.CardData;
 import com.cartati.issuer.dto.IssuerAuthorizationRequest;
 import com.cartati.issuer.dto.IssuerAuthorizationResponse;
-import com.cartati.issuer.exception.CardNotFoundException;
+import com.cartati.issuer.dto.MerchantData;
 import com.cartati.issuer.exception.IdempotencyConflictException;
+import com.cartati.issuer.exception.InvalidCardException;
 import com.cartati.issuer.exception.TransactionNotFoundException;
+import com.cartati.issuer.idempotency.IdempotentExecutor;
+import com.cartati.issuer.idempotency.IdempotentOperation;
+import com.cartati.issuer.idempotency.IdempotentResponse;
 import com.cartati.issuer.mapper.AuthorizationMapper;
 import com.cartati.issuer.repository.AuthorizationRepository;
 import com.cartati.issuer.repository.CardRepository;
@@ -36,12 +40,11 @@ import com.cartati.issuer.repository.ReversalTombstoneRepository;
 import com.cartati.issuer.repository.TransactionLock;
 
 /**
- * Décision d'autorisation, idempotente sur {@code transactionId}.
+ * Décision d'autorisation, idempotente sur {@code transactionId} (voir {@link IdempotentExecutor}).
  * <ol>
- *   <li>verrou du transactionId : un doublon (retry du switch) attend la fin du premier traitement ;</li>
- *   <li>décision déjà prise : elle est rejouée (même réponse, aucun nouveau débit) ;</li>
+ *   <li>verrou du transactionId : un reversal qui croise l'autorisation est traité avant ou après elle ;</li>
  *   <li>pierre tombale (reversal arrivé avant) : REFUSEE sans débit ;</li>
- *   <li>carte inconnue : 404 CARTE_INCONNUE ; données de carte fausses (CVV, expiration) : FRAUDE_SUSPECTEE ;</li>
+ *   <li>carte inconnue : 400 INVALID_CARD ; CVV ou expiration faux : FRAUDE_SUSPECTEE ;</li>
  *   <li>carte bloquée, expirée, plafonds, puis provision atomique (voir {@link AuthorizationDecision}) ;</li>
  *   <li>paiement en ligne (ECOMMERCE) : si les contrôles de la carte passent, EN_ATTENTE OTP_REQUIRED, sans
  *       provision ; la décision est prise à la vérification de l'OTP ({@link OtpService}).</li>
@@ -59,57 +62,77 @@ public class AuthorizationService {
     private final ReversalTombstoneRepository tombstoneRepository;
     private final OtpChallengeRepository challengeRepository;
     private final TransactionLock transactionLock;
+    private final IdempotentExecutor idempotency;
     private final AuthorizationDecision decision;
     private final OtpService otpService;
     private final CardDigests digests;
     private final AuthorizationMapper mapper;
+    private final String issuerId;
     private final Clock clock;
 
     public AuthorizationService(AuthorizationRepository authorizationRepository, CardRepository cardRepository,
                                 ReversalTombstoneRepository tombstoneRepository,
                                 OtpChallengeRepository challengeRepository, TransactionLock transactionLock,
-                                AuthorizationDecision decision, OtpService otpService, CardDigests digests,
-                                AuthorizationMapper mapper, Clock clock) {
+                                IdempotentExecutor idempotency, AuthorizationDecision decision, OtpService otpService,
+                                CardDigests digests, AuthorizationMapper mapper, IssuerProperties properties,
+                                Clock clock) {
         this.authorizationRepository = authorizationRepository;
         this.cardRepository = cardRepository;
         this.tombstoneRepository = tombstoneRepository;
         this.challengeRepository = challengeRepository;
         this.transactionLock = transactionLock;
+        this.idempotency = idempotency;
         this.decision = decision;
         this.otpService = otpService;
         this.digests = digests;
         this.mapper = mapper;
+        this.issuerId = properties.issuerId();
         this.clock = clock;
     }
 
-    /** Décision et réponse ; {@code replayed} : réponse stockée d'une demande déjà traitée. */
-    public record Result(IssuerAuthorizationResponse response, boolean replayed) {
+    @Transactional
+    public IdempotentResponse authorize(IssuerAuthorizationRequest request) {
+        if (request.issuerId() != null && !request.issuerId().equals(issuerId)) {
+            throw new InvalidRequestException("Demande adressée à un autre émetteur");
+        }
+        return idempotency.execute(IdempotentOperation.AUTHORIZATION, request.transactionId().toString(),
+                requestHash(request), () -> decide(request));
     }
 
-    @Transactional
-    public Result authorize(IssuerAuthorizationRequest request) {
-        UUID transactionId = request.transactionId();
-        String panHash = digests.panHash(request.card().pan());
-        String requestHash = requestHash(request, panHash);
+    /** Dernier état connu (le switch le consulte après une réponse perdue). */
+    public AuthorizationStateResponse findByTransactionId(UUID transactionId) {
+        Authorization authorization = authorizationRepository.findById(transactionId)
+                .orElseThrow(TransactionNotFoundException::new);
+        OtpChallenge challenge = authorization.isAwaitingOtp()
+                ? challengeRepository.findById(transactionId).orElse(null) : null;
+        return mapper.toState(authorization, challenge);
+    }
 
+    private IssuerAuthorizationResponse decide(IssuerAuthorizationRequest request) {
+        UUID transactionId = request.transactionId();
         transactionLock.lock(transactionId);
-        Optional<Authorization> existing = authorizationRepository.findById(transactionId);
-        if (existing.isPresent()) {
-            return replay(existing.get(), requestHash);
+        if (authorizationRepository.existsById(transactionId)) {
+            // Décidée avant l'existence des réponses stockées : impossible de vérifier que c'est la même demande
+            throw new IdempotencyConflictException();
         }
 
-        Authorization.Request described = describe(request, requestHash);
+        Optional<Card> found = request.card() != null
+                ? cardRepository.findByPanHashForUpdate(digests.panHash(request.card().pan()))
+                : cardRepository.findByCardRefForUpdate(request.cardRef());
+        String maskedPan = request.card() != null ? PanMasker.mask(request.card().pan())
+                : found.map(Card::getMaskedPan).orElseThrow(InvalidCardException::new);
+        Authorization.Request described = describe(request, maskedPan);
         if (tombstoneRepository.existsById(transactionId)) {
-            Authorization refused = Authorization.tombstoned(described, RefusalCode.BANQUE_INDISPONIBLE, clock.instant());
+            Authorization refused = Authorization.tombstoned(described, clock.instant());
             authorizationRepository.saveAndFlush(refused);
             log.warn("Autorisation {} refusée : un reversal a déjà été reçu (pierre tombale), aucun débit",
                     transactionId);
-            return new Result(mapper.toResponse(refused, null), false);
+            return mapper.toResponse(refused, null);
         }
 
-        Card card = cardRepository.findByPanHashForUpdate(panHash).orElseThrow(CardNotFoundException::new);
+        Card card = found.orElseThrow(InvalidCardException::new);
         Authorization authorization = Authorization.create(described, card, clock.instant());
-        Optional<RefusalCode> refusal = credentialsRefusal(card, request.card());
+        Optional<Refusal> refusal = request.card() == null ? Optional.empty() : credentialsRefusal(card, request.card());
         if (refusal.isEmpty() && request.channel() == Channel.ECOMMERCE) {
             refusal = decision.cardRefusal(card, authorization);
             if (refusal.isEmpty()) {
@@ -123,69 +146,47 @@ public class AuthorizationService {
         }
         authorizationRepository.saveAndFlush(authorization);
         logDecision(authorization);
-        return new Result(mapper.toResponse(authorization, null), false);
+        return mapper.toResponse(authorization, null);
     }
 
-    /** Dernier état connu (le switch le consulte après une réponse perdue). */
-    public IssuerAuthorizationResponse findByTransactionId(UUID transactionId) {
-        return authorizationRepository.findById(transactionId).map(this::toResponse)
-                .orElseThrow(TransactionNotFoundException::new);
-    }
-
-    /** Contrôles passés : aucune provision avant l'OTP ; le premier code part dans la boîte SMS du porteur. */
-    private Result awaitOtp(Authorization authorization, Card card) {
+    /** Contrôles passés : aucune provision avant l'OTP ; le code part dans la boîte SMS du porteur. */
+    private IssuerAuthorizationResponse awaitOtp(Authorization authorization, Card card) {
         authorization.awaitOtp(clock.instant());
         authorizationRepository.saveAndFlush(authorization);
         OtpChallenge challenge = otpService.open(authorization, card);
         log.info("Autorisation {} : EN_ATTENTE (OTP_REQUIRED) pour {} MAD, carte {}, commerçant {}",
                 authorization.getTransactionId(), authorization.getAmount(), authorization.getMaskedPan(),
                 authorization.getMerchantId());
-        return new Result(mapper.toResponse(authorization, challenge), false);
-    }
-
-    private IssuerAuthorizationResponse toResponse(Authorization authorization) {
-        OtpChallenge challenge = authorization.isAwaitingOtp()
-                ? challengeRepository.findById(authorization.getTransactionId()).orElse(null) : null;
         return mapper.toResponse(authorization, challenge);
     }
 
-    private Result replay(Authorization authorization, String requestHash) {
-        if (!authorization.isSameRequest(requestHash)) {
-            throw new IdempotencyConflictException();
-        }
-        log.info("Autorisation {} déjà décidée ({}) : réponse rejouée", authorization.getTransactionId(),
-                authorization.getStatus());
-        return new Result(toResponse(authorization), true);
-    }
-
     /**
-     * La date d'expiration doit être celle de la carte et le CVV, s'il est fourni, doit correspondre : sinon les
-     * données ont été devinées ou volées (FRAUDE_SUSPECTEE). Une carte réellement expirée a sa vraie date et
-     * reçoit CARTE_EXPIREE plus loin.
+     * Le CVV, s'il est fourni, et la date d'expiration doivent être ceux de la carte : sinon les données ont été
+     * devinées ou volées (FRAUDE_SUSPECTEE). Une carte réellement expirée a sa vraie date et reçoit CARTE_EXPIREE
+     * plus loin.
      */
-    private Optional<RefusalCode> credentialsRefusal(Card card, CardData data) {
-        boolean expiryMatches = card.getExpiry().equals(YearMonth.of(data.expiryYear(), data.expiryMonth()));
-        boolean cvvMatches = data.cvv() == null || digests.cvvMatches(data.pan(), data.cvv(), card.getCvvHash());
-        return expiryMatches && cvvMatches ? Optional.empty() : Optional.of(RefusalCode.FRAUDE_SUSPECTEE);
-    }
-
-    private Authorization.Request describe(IssuerAuthorizationRequest request, String requestHash) {
-        return new Authorization.Request(request.transactionId(), Money.ofCents(request.amount()),
-                request.currencyOrDefault(), request.channel(), request.merchantId(), request.merchantName(),
-                request.merchantCountry(), PanMasker.mask(request.card().pan()), requestHash, request.requestedAt());
-    }
-
-    /** Empreinte de ce qui définit la demande (carte, montant, devise, canal, commerçant), sans PAN en clair. */
-    private static String requestHash(IssuerAuthorizationRequest request, String panHash) {
-        String canonical = String.join("|", panHash, String.valueOf(request.amount()), request.currencyOrDefault(),
-                request.channel().name(), request.merchantId(),
-                request.card().expiryMonth() + "/" + request.card().expiryYear());
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 indisponible", e);
+    private Optional<Refusal> credentialsRefusal(Card card, CardData data) {
+        if (data.cvv() != null && !digests.cvvMatches(data.pan(), data.cvv(), card.getCvvHash())) {
+            return Optional.of(Refusal.fraud(DeclineDetail.INVALID_CVV));
         }
+        return card.getExpiry().equals(YearMonth.of(data.expiryYear(), data.expiryMonth())) ? Optional.empty()
+                : Optional.of(Refusal.fraud(DeclineDetail.INVALID_EXPIRY));
+    }
+
+    private static Authorization.Request describe(IssuerAuthorizationRequest request, String maskedPan) {
+        MerchantData merchant = request.merchant();
+        return new Authorization.Request(request.transactionId(), Money.ofCents(request.amount()), request.currency(),
+                request.channel(), merchant.merchantId(), merchant.country(), merchant.categoryCode(), maskedPan,
+                request.requestedAt());
+    }
+
+    /** Tous les champs métier ; pas {@code requestedAt}, qui change à chaque envoi. */
+    private String requestHash(IssuerAuthorizationRequest request) {
+        MerchantData merchant = request.merchant();
+        CardData card = request.card() != null ? request.card() : new CardData(null, null, null, null);
+        return digests.requestHash(request.transactionId(), request.channel(), request.amount(), request.currency(),
+                merchant.merchantId(), merchant.country(), merchant.categoryCode(), card.pan(), card.expiryMonth(),
+                card.expiryYear(), card.cvv(), request.cardRef(), request.issuerId());
     }
 
     private static void logDecision(Authorization authorization) {

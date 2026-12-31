@@ -1,9 +1,11 @@
 package com.cartati.issuer.domain;
 
+import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.HexFormat;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -30,8 +32,14 @@ import com.cartati.issuer.exception.UnsupportedCardOperationException;
 @Table(name = "cards")
 public class Card {
 
+    private static final int CARD_REF_BYTES = 16;
+    private static final SecureRandom RANDOM = new SecureRandom();
+
     @Id
     private UUID id;
+
+    @Column(name = "card_ref", nullable = false, length = 35, updatable = false, unique = true)
+    private String cardRef;
 
     @Column(name = "account_id", nullable = false, updatable = false)
     private UUID accountId;
@@ -147,6 +155,7 @@ public class Card {
         validateLimits(dailyLimit, monthlyLimit);
         Card card = new Card();
         card.id = UUID.randomUUID();
+        card.cardRef = newCardRef();
         card.accountId = Objects.requireNonNull(accountId);
         card.cardholderId = Objects.requireNonNull(cardholderId);
         card.type = type;
@@ -161,6 +170,12 @@ public class Card {
         card.monthlyLimit = monthlyLimit.toCents();
         card.createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
         return card;
+    }
+
+    private static String newCardRef() {
+        byte[] bytes = new byte[CARD_REF_BYTES];
+        RANDOM.nextBytes(bytes);
+        return "cr_" + HexFormat.of().formatHex(bytes);
     }
 
     /**
@@ -274,6 +289,11 @@ public class Card {
 
     public UUID getId() {
         return id;
+    }
+
+    /** Référence de la carte hors de la banque (token-service, switch), à la place du PAN. */
+    public String getCardRef() {
+        return cardRef;
     }
 
     public UUID getAccountId() {

@@ -8,31 +8,31 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.cartati.issuer.crypto.MessageCipher;
 import com.cartati.issuer.domain.Cardholder;
 import com.cartati.issuer.domain.Notification;
 import com.cartati.issuer.dto.NotificationResponse;
 import com.cartati.issuer.dto.PageResponse;
-import com.cartati.issuer.mapper.AuthorizationMapper;
 import com.cartati.issuer.repository.CardholderRepository;
 import com.cartati.issuer.repository.NotificationRepository;
 import com.cartati.issuer.security.CurrentCaller;
 
-/** Boîte SMS simulée : le porteur connecté ne lit que ses propres messages. */
+/** Boîte SMS simulée : le porteur connecté ne lit que ses propres messages, déchiffrés pour lui seul. */
 @Service
 @Transactional(readOnly = true)
 public class NotificationService {
 
     private final NotificationRepository notificationRepository;
     private final CardholderRepository cardholderRepository;
-    private final AuthorizationMapper mapper;
+    private final MessageCipher messageCipher;
     private final CurrentCaller caller;
 
     public NotificationService(NotificationRepository notificationRepository,
-                               CardholderRepository cardholderRepository, AuthorizationMapper mapper,
+                               CardholderRepository cardholderRepository, MessageCipher messageCipher,
                                CurrentCaller caller) {
         this.notificationRepository = notificationRepository;
         this.cardholderRepository = cardholderRepository;
-        this.mapper = mapper;
+        this.messageCipher = messageCipher;
         this.caller = caller;
     }
 
@@ -43,6 +43,11 @@ public class NotificationService {
                 : cardholderRepository.findByUserId(userId))
                 .map(c -> notificationRepository.findByCardholderId(c.getId(), pageable))
                 .orElseGet(() -> Page.empty(pageable));
-        return PageResponse.of(notifications, mapper::toResponse);
+        return PageResponse.of(notifications, this::toResponse);
+    }
+
+    private NotificationResponse toResponse(Notification notification) {
+        return new NotificationResponse(notification.getId(), notification.getType(), notification.getTransactionId(),
+                messageCipher.decrypt(notification.getEncryptedMessage()), notification.getSentAt());
     }
 }

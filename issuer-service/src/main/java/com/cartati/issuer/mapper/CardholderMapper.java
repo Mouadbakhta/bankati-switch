@@ -1,6 +1,5 @@
 package com.cartati.issuer.mapper;
 
-
 import java.util.List;
 
 import org.springframework.stereotype.Component;
@@ -40,7 +39,7 @@ public class CardholderMapper {
     public OperationResponse toOperation(Authorization a) {
         return new OperationResponse(a.getTransactionId(), OperationResponse.PAYMENT, a.getStatus(), a.getRefusalCode(),
                 a.getPendingReason(), a.getAmount().toCents(), a.getCapturedAmount().toCents(),
-                a.getRefundedAmount().toCents(), a.getCurrency(), a.getMerchantId(), a.getMerchantName(),
+                a.getRefundedAmount().toCents(), a.getCurrency(), a.getMerchantId(),
                 a.getMaskedPan(), a.getCardId(), a.getChannel(), a.getCreatedAt(), a.getCapturedAt());
     }
 

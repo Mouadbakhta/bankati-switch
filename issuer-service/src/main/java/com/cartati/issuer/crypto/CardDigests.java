@@ -22,7 +22,8 @@ import com.cartati.issuer.config.IssuerProperties;
  *   <li>CVV : jamais stocké (règle PCI DSS) ; son HMAC est lié au PAN, donc deux cartes au même CVV ont des
  *       empreintes différentes, et il n'y a que 1 000 CVV possibles : la clé est indispensable.</li>
  * </ul>
- * Préfixes {@code PAN|}, {@code CVV|} et {@code OTP|} : une même clé, trois usages qui ne peuvent pas se confondre.
+ * Préfixes {@code PAN|}, {@code CVV|}, {@code OTP|} et {@code REQ|} : une même clé, des usages qui ne peuvent pas se
+ * confondre.
  */
 @Component
 public class CardDigests {
@@ -52,6 +53,23 @@ public class CardDigests {
         return hmac("OTP|" + transactionId + "|" + otp);
     }
 
+    /**
+     * Empreinte d'une demande du switch, qui peut contenir PAN, CVV ou OTP. Chaque champ est précédé de sa longueur :
+     * deux demandes différentes ne peuvent pas donner le même texte. {@code null} : champ absent.
+     */
+    public String requestHash(Object... fields) {
+        StringBuilder canonical = new StringBuilder("REQ|");
+        for (Object field : fields) {
+            if (field == null) {
+                canonical.append("-;");
+            } else {
+                String value = field.toString();
+                canonical.append(value.length()).append(':').append(value).append(';');
+            }
+        }
+        return hmac(canonical.toString());
+    }
+
     /** Comparaison à temps constant (pas d'information par la durée de la comparaison). */
     public boolean cvvMatches(String pan, String cvv, String expectedHash) {
         return MessageDigest.isEqual(cvvHash(pan, cvv).getBytes(StandardCharsets.US_ASCII),
@@ -62,7 +80,7 @@ public class CardDigests {
         try {
             Mac mac = Mac.getInstance(ALGORITHM);
             mac.init(key);
-            return HexFormat.of().formatHex(mac.doFinal(value.getBytes(StandardCharsets.US_ASCII)));
+            return HexFormat.of().formatHex(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("HMAC indisponible", e);
         }

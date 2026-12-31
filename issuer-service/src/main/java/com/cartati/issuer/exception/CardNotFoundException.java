@@ -4,7 +4,7 @@ import org.springframework.http.HttpStatus;
 
 import com.cartati.issuer.common.error.BusinessException;
 
-/** 404 {@code CARTE_INCONNUE} (même code que le contrat issuer.yaml). */
+/** 404 {@code CARTE_INCONNUE} (routes du porteur). */
 public class CardNotFoundException extends BusinessException {
 
     public CardNotFoundException() {
