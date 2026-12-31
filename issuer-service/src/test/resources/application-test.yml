@@ -1,0 +1,30 @@
+# Base : PostgreSQL Testcontainers (PostgresIntegrationTest, @ServiceConnection). Pas d'Eureka en test.
+eureka:
+  client:
+    enabled: false
+
+# Sans Kafka par défaut : les événements restent dans outbox_events (vérifiés par les tests), aucun consommateur
+# ne démarre, aucun topic n'est créé. KafkaIntegrationTest réactive tout contre un vrai Kafka (Testcontainers).
+spring:
+  kafka:
+    admin:
+      auto-create: false
+    listener:
+      auto-startup: false
+
+cartati:
+  kafka:
+    outbox:
+      relay-enabled: false
+  issuer:
+    # Clés de TEST uniquement (32 octets en base64), jamais utilisées ailleurs
+    crypto:
+      pan-encryption-key: dGVzdC1rZXktYWVzLTI1Ni1jYXJ0YXRpLWlzc3VlciE=
+      pan-hmac-key: dGVzdC1rZXktaG1hYy0yNTYtY2FydGF0aS1pc3N1ZXIh
+
+# Reprises rapides du téléchargement des fichiers de compensation
+resilience4j:
+  retry:
+    instances:
+      switch-clearing:
+        wait-duration: 10ms

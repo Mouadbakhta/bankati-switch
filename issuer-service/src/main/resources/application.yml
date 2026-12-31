@@ -1,0 +1,136 @@
+server:
+  # Arrêt gracieux : les requêtes en cours se terminent avant l'arrêt du conteneur
+  shutdown: graceful
+  port: 8085
+
+spring:
+  application:
+    name: issuer-service
+  # Threads virtuels (Java 21, CFL-50) : comme A et B ; une autorisation attend surtout PostgreSQL
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:15436/cartati_issuer}
+    username: ${DB_USERNAME:cartati}
+    password: ${DB_PASSWORD}
+    # Pool (CFL-50) : les threads virtuels ne limitent plus la concurrence, le pool le fait. 20 connexions par
+    # réplique (2 répliques = 40, sous les 100 de PostgreSQL) ; une requête attend une connexion 3 s au plus
+    # (30 s par défaut) : sous une surcharge, mieux vaut un échec rapide, que le client rejoue (idempotent).
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: 5
+      connection-timeout: 3000
+  jpa:
+    # Le schéma est géré par Flyway (db/migration) ; Hibernate vérifie seulement qu'il correspond aux entités.
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  batch:
+    # Réconciliation (lot L14) : job lancé à l'annonce d'un fichier (Kafka) ou par la console, jamais au démarrage
+    job:
+      enabled: false
+    jdbc:
+      # Tables BATCH_* créées par Flyway (V11), comme le reste du schéma
+      initialize-schema: never
+      isolation-level-for-create: read-committed
+  kafka:
+    # Local : socle démarré (localhost:9092) ; Compose : SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:19092.
+    # acks=all, idempotence, DLT et outbox : cartati-commons (CartatiKafkaAutoConfiguration)
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: ${spring.application.name}
+
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      # /actuator/health/liveness et /actuator/health/readiness (sondes du HEALTHCHECK Docker)
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+# Validation des JWT par cartati-commons : JWKS de user-service (CARTATI_SECURITY_JWT_JWKSETURI),
+# ou clé publique fixe (CARTATI_SECURITY_JWT_PUBLICKEY) pour travailler sans le socle.
+
+# Banque émettrice : BIN des PAN émis (clé de routage du switch), plafonds par défaut et maximaux (centimes).
+# Clés du PAN (base64, 32 octets : openssl rand -base64 32) : uniquement par variables d'environnement.
+# Absentes : le service refuse de démarrer (jamais de clé par défaut, un PAN chiffré avec une clé perdue est perdu).
+cartati:
+  issuer:
+    bin: ${ISSUER_BIN:453210}
+    card-validity-years: 3
+    limits:
+      default-daily: 500000
+      default-monthly: 2000000
+      max-daily: 2000000
+      max-monthly: 5000000
+    # 3D Secure simplifié (paiement ECOMMERCE) : code à 6 chiffres hashé, durée de vie, essais au total
+    otp:
+      ttl: PT5M
+      max-attempts: 3
+    # Prépayée : plafond de solde (disponible + provisions) par niveau KYC, en centimes
+    prepaid:
+      basic-ceiling: 200000
+      verified-ceiling: 1000000
+      full-ceiling: 5000000
+    # Carte virtuelle temporaire : validité par défaut et maximale, montant maximum cumulé (centimes)
+    virtual-card:
+      default-validity: PT4H
+      max-validity: PT24H
+      max-amount: 500000
+    crypto:
+      pan-encryption-key: ${PAN_ENCRYPTION_KEY:}
+      pan-hmac-key: ${PAN_HMAC_KEY:}
+    # Réconciliation (lot L14) : fichiers de compensation lus chez le switch (jeton de service). Défaut : Eureka ;
+    # local : SWITCH_URL=http://localhost:8083
+    reconciliation:
+      switch-base-url: ${SWITCH_URL:lb://switch-service}
+      connect-timeout: PT1S
+      read-timeout: PT10S
+      chunk-size: 500
+    # Portefeuille (CFL-85) : provisioning chez le token-service (jeton de service). Défaut : Eureka ;
+    # local : TOKEN_SERVICE_URL=http://localhost:8084
+    token-service:
+      base-url: ${TOKEN_SERVICE_URL:lb://token-service}
+      connect-timeout: PT1S
+      read-timeout: PT3S
+
+# Téléchargement d'un fichier de compensation (GET, sans effet de bord) : 3 essais si le switch ne répond pas
+resilience4j:
+  retry:
+    instances:
+      # Provisioning idempotent (même carte, même appareil = même token) : un second essai ne crée rien de plus
+      token-service:
+        max-attempts: 2
+        wait-duration: 300ms
+        retry-exceptions:
+          - com.cartati.issuer.wallet.TokenServiceUnavailableException
+      switch-clearing:
+        max-attempts: 3
+        wait-duration: 500ms
+        retry-exceptions:
+          - com.cartati.issuer.reconciliation.SwitchUnavailableException
+  circuitbreaker:
+    instances:
+      token-service:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        record-exceptions:
+          - com.cartati.issuer.wallet.TokenServiceUnavailableException

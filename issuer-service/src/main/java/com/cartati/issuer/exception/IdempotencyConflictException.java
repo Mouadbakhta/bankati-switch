@@ -1,0 +1,14 @@
+package com.cartati.issuer.exception;
+
+import org.springframework.http.HttpStatus;
+
+import com.cartati.commons.error.BusinessException;
+
+/** 409 {@code IDEMPOTENCY_CONFLICT} : même clé d'idempotence, mais requête différente (montant, compte...). */
+public class IdempotencyConflictException extends BusinessException {
+
+    public IdempotencyConflictException() {
+        super("IDEMPOTENCY_CONFLICT", HttpStatus.CONFLICT,
+                "Cette clé d'idempotence a déjà servi pour une requête différente");
+    }
+}
