@@ -57,7 +57,7 @@ class CardholderAccountIntegrationTest extends PostgresIntegrationTest {
         mvc.perform(post("/api/issuer/cardholders").with(client(UUID.randomUUID()))
                         .contentType(MediaType.APPLICATION_JSON).content(cardholderJson(UUID.randomUUID())))
                 .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code").value("FORBIDDEN_OPERATION"));
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
     }
 
     @Test
@@ -66,7 +66,7 @@ class CardholderAccountIntegrationTest extends PostgresIntegrationTest {
                         .content("{\"userId\":\"" + UUID.randomUUID() + "\",\"firstName\":\"\",\"lastName\":\"X\","
                                 + "\"phoneNumber\":\"123\"}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
                 .andExpect(jsonPath("$.errors.firstName").exists())
                 .andExpect(jsonPath("$.errors.phoneNumber").exists());
     }
@@ -110,7 +110,7 @@ class CardholderAccountIntegrationTest extends PostgresIntegrationTest {
 
         deposit(accountId, "{\"depositId\":\"" + depositId + "\",\"amount\":2000}")
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_REUSED"));
     }
 
     @Test
@@ -118,11 +118,11 @@ class CardholderAccountIntegrationTest extends PostgresIntegrationTest {
         String accountId = createCardholder(UUID.randomUUID()).at("/accounts/0/id").asText();
         deposit(accountId, "{\"depositId\":\"" + UUID.randomUUID() + "\",\"amount\":12.5}")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("MALFORMED_REQUEST"))
+                .andExpect(jsonPath("$.code").value("INVALID_AMOUNT"))
                 .andExpect(jsonPath("$.field").value("amount"));
         deposit(accountId, "{\"depositId\":\"" + UUID.randomUUID() + "\",\"amount\":0}")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+                .andExpect(jsonPath("$.code").value("INVALID_AMOUNT"));
     }
 
     @Test

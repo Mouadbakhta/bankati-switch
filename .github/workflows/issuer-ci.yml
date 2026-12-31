@@ -1,0 +1,50 @@
+name: Issuer CI
+
+on:
+  push:
+    paths:
+      - 'issuer-service/**'
+      - '.github/workflows/issuer-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-image:
+    name: Tests and Docker image (Java 21)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Java 21 and Maven cache
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: issuer-service/pom.xml
+
+      - name: Run all tests
+        run: ./mvnw --batch-mode --no-transfer-progress -f issuer-service/pom.xml clean verify
+
+      - name: Build Docker image (not published)
+        run: docker build -t cartati/issuer-service issuer-service
+
+      - name: Upload test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: issuer-test-reports
+          path: issuer-service/target/surefire-reports/*.txt
+          if-no-files-found: warn
+          retention-days: 7

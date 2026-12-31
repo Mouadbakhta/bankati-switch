@@ -16,7 +16,6 @@ import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.domain.Authorization;
 import com.cartati.issuer.domain.ReversalReason;
 import com.cartati.issuer.domain.ReversalTombstone;
-import com.cartati.issuer.dto.ReversalResponse;
 import com.cartati.issuer.event.IssuerEvents;
 import com.cartati.issuer.event.ReversalResult;
 import com.cartati.issuer.repository.AuthorizationRepository;
@@ -24,15 +23,15 @@ import com.cartati.issuer.repository.ReversalTombstoneRepository;
 import com.cartati.issuer.repository.TransactionLock;
 
 /**
- * Reversal d'une autorisation (timeout du switch, réponse perdue, annulation commerçant), idempotent. Même
- * traitement que la demande arrive par Kafka ({@code payment.reversal}) ou par HTTP ({@code POST /reversals}).
+ * Reversal d'une autorisation (timeout du switch, réponse perdue), idempotent. Demandé
+ * par Kafka ({@code payment.reversal}) ; l'annulation demandée en HTTP est dans {@link CancelService}.
  * <ol>
  *   <li>verrou du transactionId : un reversal qui croise son autorisation est traité avant ou après elle, jamais
  *       pendant ;</li>
  *   <li>transaction inconnue : pierre tombale ; l'autorisation qui arriverait ensuite est refusée sans débit ;</li>
  *   <li>AUTORISEE : mouvement RELEASE (unique par transaction) + UPDATE conditionnel du compte, puis ANNULEE ;</li>
  *   <li>EN_ATTENTE (OTP jamais saisi) : ANNULEE, rien à libérer ; REFUSEE : rien à faire ; ANNULEE : doublon ;</li>
- *   <li>CAPTUREE ou REMBOURSEE : 409 TRANSITION_INTERDITE (il faut un remboursement).</li>
+ *   <li>CAPTUREE ou REMBOURSEE : 409 ILLEGAL_TRANSITION (il faut un remboursement).</li>
  * </ol>
  * Chaque issue publie un accusé {@code PaymentStatusChanged} (source ISSUER) dans la même transaction.
  */
@@ -60,9 +59,13 @@ public class ReversalService {
         this.clock = clock;
     }
 
+    /** Issue du reversal et statut de la transaction après lui. */
+    public record Result(ReversalResult result, TransactionStatus status) {
+    }
+
     /** @param amount montant annoncé par l'appelant (facultatif, informatif : la provision posée fait foi) */
     @Transactional
-    public ReversalResponse reverse(UUID transactionId, ReversalReason reason, Long amount) {
+    public Result reverse(UUID transactionId, ReversalReason reason, Long amount) {
         transactionLock.lock(transactionId);
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         Optional<Authorization> found = authorizationRepository.findById(transactionId);
@@ -75,14 +78,14 @@ public class ReversalService {
             case ANNULEE -> ReversalResult.ALREADY_REVERSED;
             case REFUSEE -> ReversalResult.NOTHING_TO_RELEASE;
             case EN_ATTENTE -> {
-                authorization.cancel(now);
+                authorization.cancel();
                 authorizationRepository.saveAndFlush(authorization);
                 yield ReversalResult.NOTHING_TO_RELEASE;
             }
             case AUTORISEE -> {
                 // L'UPDATE du compte (clearAutomatically) détache l'autorisation : save() la fusionne ensuite
                 ledger.release(authorization.getAccountId(), authorization.getAmount(), transactionId);
-                authorization.cancel(now);
+                authorization.cancel();
                 authorization = authorizationRepository.saveAndFlush(authorization);
                 yield ReversalResult.RELEASED;
             }
@@ -95,10 +98,10 @@ public class ReversalService {
         log.info("Reversal {} ({}) : {} → {} [{}]", transactionId, reason, before, authorization.getStatus(), result);
         events.reversalProcessed(transactionId, result, authorization.getStatus(), authorization.getRefusalCode(),
                 authorization.getAmount().toCents(), authorization.getCurrency(), now);
-        return new ReversalResponse(transactionId, result, authorization.getStatus(), now);
+        return new Result(result, authorization.getStatus());
     }
 
-    private ReversalResponse tombstone(UUID transactionId, ReversalReason reason, Long amount, Instant now) {
+    private Result tombstone(UUID transactionId, ReversalReason reason, Long amount, Instant now) {
         ReversalResult result;
         if (tombstoneRepository.existsById(transactionId)) {
             result = ReversalResult.ALREADY_REVERSED;
@@ -108,6 +111,6 @@ public class ReversalService {
             log.warn("Reversal {} ({}) reçu avant l'autorisation : pierre tombale posée", transactionId, reason);
         }
         events.reversalProcessed(transactionId, result, TransactionStatus.ANNULEE, null, amount, null, now);
-        return new ReversalResponse(transactionId, result, TransactionStatus.ANNULEE, now);
+        return new Result(result, TransactionStatus.ANNULEE);
     }
 }

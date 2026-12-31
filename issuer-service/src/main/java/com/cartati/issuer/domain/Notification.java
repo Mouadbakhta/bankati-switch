@@ -13,8 +13,8 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
 /**
- * « SMS » envoyé au porteur (boîte simulée). Le message d'un OTP contient le code : il n'est jamais journalisé et
- * {@link #toString()} ne le montre pas.
+ * « SMS » envoyé au porteur (boîte simulée). Le message d'un OTP contient le code : il est chiffré en base et jamais
+ * journalisé.
  */
 @Entity
 @Table(name = "notifications")
@@ -33,8 +33,8 @@ public class Notification {
     @Column(name = "transaction_id", updatable = false)
     private UUID transactionId;
 
-    @Column(nullable = false, length = 320, updatable = false)
-    private String message;
+    @Column(name = "message_encrypted", nullable = false, updatable = false)
+    private byte[] encryptedMessage;
 
     @Column(name = "sent_at", nullable = false, updatable = false)
     private Instant sentAt;
@@ -43,14 +43,14 @@ public class Notification {
         // requis par JPA
     }
 
-    public static Notification send(UUID cardholderId, NotificationType type, UUID transactionId, String message,
-                                    Instant now) {
+    public static Notification send(UUID cardholderId, NotificationType type, UUID transactionId,
+                                    byte[] encryptedMessage, Instant now) {
         Notification notification = new Notification();
         notification.id = UUID.randomUUID();
         notification.cardholderId = Objects.requireNonNull(cardholderId, "cardholderId");
         notification.type = Objects.requireNonNull(type, "type");
         notification.transactionId = transactionId;
-        notification.message = Objects.requireNonNull(message, "message");
+        notification.encryptedMessage = encryptedMessage.clone();
         notification.sentAt = now.truncatedTo(ChronoUnit.MICROS);
         return notification;
     }
@@ -71,8 +71,8 @@ public class Notification {
         return transactionId;
     }
 
-    public String getMessage() {
-        return message;
+    public byte[] getEncryptedMessage() {
+        return encryptedMessage.clone();
     }
 
     public Instant getSentAt() {

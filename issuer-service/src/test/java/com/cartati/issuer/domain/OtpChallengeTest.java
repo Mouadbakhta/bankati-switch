@@ -1,7 +1,6 @@
 package com.cartati.issuer.domain;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -30,9 +29,8 @@ class OtpChallengeTest {
         assertThat(challenge.attempt("bad", NOW)).isEqualTo(Outcome.WRONG);
         assertThat(challenge.attempt("bad", NOW)).isEqualTo(Outcome.EXHAUSTED);
         assertThat(challenge.getAttemptsLeft()).isZero();
-        // Une fois épuisé, même le bon code est refusé, et un renvoi est impossible
+        // Une fois épuisé, même le bon code est refusé
         assertThat(challenge.attempt("good", NOW)).isEqualTo(Outcome.EXHAUSTED);
-        assertThatThrownBy(() -> challenge.renew("new", EXPIRY, NOW)).isInstanceOf(IllegalStateException.class);
     }
 
     @Test
@@ -43,15 +41,14 @@ class OtpChallengeTest {
     }
 
     @Test
-    void renewing_replaces_the_code_and_the_expiry_but_keeps_the_attempts() {
-        OtpChallenge challenge = OtpChallenge.create(UUID.randomUUID(), "old", EXPIRY, 3, NOW);
+    void a_wrong_code_consumes_an_attempt_but_keeps_the_code_and_its_expiry() {
+        OtpChallenge challenge = OtpChallenge.create(UUID.randomUUID(), "good", EXPIRY, 3, NOW);
         challenge.attempt("bad", NOW);
-        challenge.renew("new", EXPIRY.plusSeconds(120), NOW.plusSeconds(120));
 
         assertThat(challenge.getAttemptsLeft()).isEqualTo(2);
-        assertThat(challenge.getExpiresAt()).isEqualTo(EXPIRY.plusSeconds(120));
-        assertThat(challenge.attempt("old", NOW.plusSeconds(130))).isEqualTo(Outcome.WRONG);
-        assertThat(challenge.attempt("new", NOW.plusSeconds(130))).isEqualTo(Outcome.ACCEPTED);
+        assertThat(challenge.getExpiresAt()).isEqualTo(EXPIRY);
+        assertThat(challenge.attempt("other", NOW.plusSeconds(130))).isEqualTo(Outcome.WRONG);
+        assertThat(challenge.attempt("good", NOW.plusSeconds(130))).isEqualTo(Outcome.ACCEPTED);
     }
 
     @Test

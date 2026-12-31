@@ -15,16 +15,16 @@ class SensitiveDtoTest {
     @Test
     void card_data_to_string_hides_the_pan_and_the_cvv() {
         CardData card = new CardData("4532101234567897", 12, 2029, "987");
-        IssuerAuthorizationRequest request = new IssuerAuthorizationRequest(UUID.randomUUID(), 1250L, "MAD",
-                Channel.POS, "M-1", null, null, card, false, Instant.now());
+        IssuerAuthorizationRequest request = new IssuerAuthorizationRequest(UUID.randomUUID(), Channel.POS,
+                1250L, "MAD", new MerchantData("M-1", "MA", "5411"), card, null, null, Instant.now());
 
         assertThat(request.toString()).doesNotContain("4532101234567897").doesNotContain("987")
                 .contains("pan=***");
     }
 
     @Test
-    void otp_verify_request_to_string_hides_the_code() {
-        OtpVerifyRequest request = new OtpVerifyRequest(UUID.randomUUID(), "424242");
+    void otp_request_to_string_hides_the_code() {
+        OtpRequest request = new OtpRequest("424242");
         assertThat(request.toString()).doesNotContain("424242");
     }
 

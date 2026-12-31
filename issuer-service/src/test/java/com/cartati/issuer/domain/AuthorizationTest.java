@@ -13,7 +13,7 @@ import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.common.transaction.IllegalTransitionException;
 import com.cartati.issuer.common.transaction.RefusalCode;
 import com.cartati.issuer.common.transaction.TransactionStatus;
-import com.cartati.issuer.exception.AmountAboveAuthorizedException;
+import com.cartati.issuer.exception.InvalidAmountException;
 import com.cartati.issuer.exception.RefundExceedsCapturedException;
 
 class AuthorizationTest {
@@ -22,9 +22,10 @@ class AuthorizationTest {
 
     @Test
     void a_tombstoned_authorization_is_refused_without_card() {
-        Authorization authorization = Authorization.tombstoned(request(), RefusalCode.BANQUE_INDISPONIBLE, NOW);
+        Authorization authorization = Authorization.tombstoned(request(), NOW);
         assertThat(authorization.getStatus()).isEqualTo(TransactionStatus.REFUSEE);
         assertThat(authorization.getRefusalCode()).isEqualTo(RefusalCode.BANQUE_INDISPONIBLE);
+        assertThat(authorization.getDeclineDetail()).isEqualTo(DeclineDetail.REVERSAL_ALREADY_RECEIVED);
         assertThat(authorization.getCardId()).isNull();
     }
 
@@ -43,7 +44,7 @@ class AuthorizationTest {
     @Test
     void a_decided_authorization_cannot_be_decided_again() {
         Authorization authorization = pending();
-        authorization.refuse(RefusalCode.SOLDE_INSUFFISANT, NOW);
+        authorization.refuse(Refusal.of(RefusalCode.SOLDE_INSUFFISANT), NOW);
 
         assertThatThrownBy(() -> authorization.authorize("A1B2C3", NOW))
                 .isInstanceOf(IllegalTransitionException.class);
@@ -52,48 +53,52 @@ class AuthorizationTest {
     }
 
     @Test
-    void a_partial_capture_returns_the_remainder_to_release() {
+    void a_capture_takes_the_whole_authorized_amount_and_keeps_its_operation_id() {
         Authorization authorization = pending();
         authorization.authorize("A1B2C3", NOW);
+        UUID operationId = UUID.randomUUID();
 
-        Money remainder = authorization.capture(Money.ofCents(1_000), NOW.plusSeconds(60));
+        authorization.capture(operationId, Money.ofCents(1_250), NOW.plusSeconds(60));
 
-        assertThat(remainder).isEqualTo(Money.ofCents(250));
         assertThat(authorization.getStatus()).isEqualTo(TransactionStatus.CAPTUREE);
-        assertThat(authorization.getCapturedAmount()).isEqualTo(Money.ofCents(1_000));
+        assertThat(authorization.getCapturedAmount()).isEqualTo(Money.ofCents(1_250));
         assertThat(authorization.getCapturedAt()).isEqualTo(NOW.plusSeconds(60));
-        assertThat(authorization.isCaptured()).isTrue();
+        assertThat(authorization.getCaptureOperationId()).isEqualTo(operationId);
+        assertThat(authorization.getRespondedAt()).isEqualTo(NOW);
     }
 
     @Test
-    void a_capture_above_the_authorized_amount_or_of_a_pending_authorization_is_refused() {
+    void a_capture_of_another_amount_or_of_a_pending_authorization_is_refused() {
         Authorization authorized = pending();
         authorized.authorize("A1B2C3", NOW);
-        assertThatThrownBy(() -> authorized.capture(Money.ofCents(1_251), NOW))
-                .isInstanceOf(AmountAboveAuthorizedException.class);
+        for (long amount : new long[] {1_249, 1_251}) {
+            assertThatThrownBy(() -> authorized.capture(UUID.randomUUID(), Money.ofCents(amount), NOW))
+                    .isInstanceOf(InvalidAmountException.class);
+        }
         assertThat(authorized.getStatus()).isEqualTo(TransactionStatus.AUTORISEE);
+        assertThat(authorized.getCaptureOperationId()).isNull();
 
         Authorization pending = pending();
-        assertThatThrownBy(() -> pending.capture(Money.ofCents(1_000), NOW))
+        assertThatThrownBy(() -> pending.capture(UUID.randomUUID(), Money.ofCents(1_250), NOW))
                 .isInstanceOf(IllegalTransitionException.class);
-        assertThat(pending.isCaptured()).isFalse();
+        assertThat(pending.getCapturedAt()).isNull();
     }
 
     @Test
     void refunds_add_up_to_the_captured_amount_then_the_transaction_is_refunded() {
         Authorization authorization = pending();
         authorization.authorize("A1B2C3", NOW);
-        authorization.capture(Money.ofCents(1_000), NOW);
+        authorization.capture(UUID.randomUUID(), Money.ofCents(1_250), NOW);
 
-        authorization.refund(Money.ofCents(400), NOW);
+        authorization.refund(Money.ofCents(500));
         assertThat(authorization.getStatus()).isEqualTo(TransactionStatus.CAPTUREE);
-        assertThatThrownBy(() -> authorization.refund(Money.ofCents(601), NOW))
+        assertThatThrownBy(() -> authorization.refund(Money.ofCents(751)))
                 .isInstanceOf(RefundExceedsCapturedException.class);
-        authorization.refund(Money.ofCents(600), NOW);
+        authorization.refund(Money.ofCents(750));
 
         assertThat(authorization.getStatus()).isEqualTo(TransactionStatus.REMBOURSEE);
-        assertThat(authorization.getRefundedAmount()).isEqualTo(Money.ofCents(1_000));
-        assertThatThrownBy(() -> authorization.refund(Money.ofCents(1), NOW))
+        assertThat(authorization.getRefundedAmount()).isEqualTo(Money.ofCents(1_250));
+        assertThatThrownBy(() -> authorization.refund(Money.ofCents(1)))
                 .isInstanceOf(RefundExceedsCapturedException.class);
     }
 
@@ -101,15 +106,8 @@ class AuthorizationTest {
     void an_authorization_not_captured_cannot_be_refunded() {
         Authorization authorization = pending();
         authorization.authorize("A1B2C3", NOW);
-        assertThatThrownBy(() -> authorization.refund(Money.ofCents(100), NOW))
+        assertThatThrownBy(() -> authorization.refund(Money.ofCents(100)))
                 .isInstanceOf(IllegalTransitionException.class);
-    }
-
-    @Test
-    void the_replayed_request_must_be_the_same() {
-        Authorization authorization = pending();
-        assertThat(authorization.isSameRequest("hash")).isTrue();
-        assertThat(authorization.isSameRequest("autre")).isFalse();
     }
 
     private static Authorization pending() {
@@ -123,7 +121,7 @@ class AuthorizationTest {
     }
 
     private static Authorization.Request request() {
-        return new Authorization.Request(UUID.randomUUID(), Money.ofCents(1250), "MAD", Channel.POS, "M-1", null,
-                null, "453210******1234", "hash", NOW);
+        return new Authorization.Request(UUID.randomUUID(), Money.ofCents(1250), "MAD", Channel.POS, "M-1", "MA",
+                "5411", "453210******1234", NOW);
     }
 }

@@ -130,7 +130,7 @@ public class CardService {
         if (maxAmount.isGreaterThan(Money.ofCents(rules.maxAmount()))) {
             throw new InvalidVirtualCardException("Montant maximum au plus " + Money.ofCents(rules.maxAmount()) + " MAD");
         }
-        String pan = uniquePan();
+        String pan = uniquePan(CardType.VIRTUAL);
         String cvv = panGenerator.newCvv();
         Instant validUntil = clock.instant().plus(validity);
         Card card = Card.issueVirtual(funding.getId(), funding.getCardholderId(), protect(pan, cvv), request.usage(),
@@ -147,7 +147,7 @@ public class CardService {
         Money daily = Money.ofCents(dailyLimit != null ? dailyLimit : limits.defaultDaily());
         Money monthly = Money.ofCents(monthlyLimit != null ? monthlyLimit : limits.defaultMonthly());
 
-        String pan = uniquePan();
+        String pan = uniquePan(type);
         String cvv = panGenerator.newCvv();
         Card.ProtectedPan protectedPan = protect(pan, cvv);
         YearMonth expiry = YearMonth.now(clock).plusYears(properties.cardValidityYears());
@@ -254,9 +254,9 @@ public class CardService {
     }
 
     /** Un PAN neuf : en cas (improbable) de collision avec une carte existante, on en tire un autre. */
-    private String uniquePan() {
+    private String uniquePan(CardType type) {
         for (int attempt = 0; attempt < MAX_PAN_ATTEMPTS; attempt++) {
-            String pan = panGenerator.newPan(properties.bin());
+            String pan = panGenerator.newPan(properties.bins().of(type));
             if (!cardRepository.existsByPanHash(digests.panHash(pan))) {
                 return pan;
             }

@@ -2,9 +2,9 @@ package com.cartati.issuer.web;
 
 import static com.cartati.issuer.support.TestJwt.client;
 import static com.cartati.issuer.support.TestJwt.service;
+import static com.cartati.issuer.support.TestJwt.switchClient;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -19,14 +19,18 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
+import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.common.kafka.CartatiTopics;
 import com.cartati.issuer.common.money.Money;
-import com.cartati.issuer.PostgresIntegrationTest;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.domain.LedgerEntryType;
+import com.cartati.issuer.domain.ReversalReason;
+import com.cartati.issuer.event.ReversalResult;
 import com.cartati.issuer.repository.AccountRepository;
 import com.cartati.issuer.repository.LedgerEntryRepository;
+import com.cartati.issuer.service.ReversalService;
 import com.cartati.issuer.support.Contracts;
 import com.cartati.issuer.support.IssuerFixtures;
 import com.cartati.issuer.support.IssuerFixtures.IssuedCard;
@@ -34,7 +38,7 @@ import com.cartati.issuer.support.Outbox;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-/** Reversal par la voie HTTP ; même traitement que par Kafka (ReversalKafkaIntegrationTest). */
+/** Traitement d'un reversal, sans Kafka (la voie Kafka : ReversalKafkaIntegrationTest). */
 class ReversalIntegrationTest extends PostgresIntegrationTest {
 
     @Autowired
@@ -48,6 +52,9 @@ class ReversalIntegrationTest extends PostgresIntegrationTest {
     @Autowired
     private LedgerEntryRepository ledgerRepository;
 
+    @Autowired
+    private ReversalService reversalService;
+
     private IssuerFixtures fixtures;
 
     @BeforeEach
@@ -55,13 +62,8 @@ class ReversalIntegrationTest extends PostgresIntegrationTest {
         fixtures = new IssuerFixtures(mvc, objectMapper);
     }
 
-    private ResultActions reverse(UUID transactionId) throws Exception {
-        return mvc.perform(post("/api/issuer/reversals").with(service())
-                .header("X-Transaction-Id", transactionId.toString())
-                .header("Idempotency-Key", transactionId.toString())
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"transactionId\":\"" + transactionId + "\",\"reason\":\"ISSUER_TIMEOUT\","
-                        + "\"requestedAt\":\"" + Instant.now() + "\"}"));
+    private ReversalService.Result reverse(UUID transactionId) {
+        return reversalService.reverse(transactionId, ReversalReason.ISSUER_TIMEOUT, null);
     }
 
     private void assertBalance(IssuedCard card, long available, long held) {
@@ -93,12 +95,7 @@ class ReversalIntegrationTest extends PostgresIntegrationTest {
         fixtures.authorize(transactionId, card, 12_550, "POS").andExpect(jsonPath("$.status").value("AUTORISEE"));
         assertBalance(card, 87_450, 12_550);
 
-        reverse(transactionId)
-                .andExpect(status().isOk())
-                .andExpect(header().string("X-Transaction-Id", transactionId.toString()))
-                .andExpect(jsonPath("$.result").value("RELEASED"))
-                .andExpect(jsonPath("$.status").value("ANNULEE"))
-                .andExpect(jsonPath("$.processedAt").exists());
+        assertThat(reverse(transactionId)).isEqualTo(result("RELEASED", "ANNULEE"));
 
         assertBalance(card, 100_000, 0);
         var release = ledgerRepository.findByOperationIdAndType(transactionId, LedgerEntryType.RELEASE).orElseThrow();
@@ -120,10 +117,8 @@ class ReversalIntegrationTest extends PostgresIntegrationTest {
         UUID transactionId = UUID.randomUUID();
         fixtures.authorize(transactionId, card, 5_000, "POS");
 
-        reverse(transactionId).andExpect(jsonPath("$.result").value("RELEASED"));
-        reverse(transactionId).andExpect(status().isOk())
-                .andExpect(jsonPath("$.result").value("ALREADY_REVERSED"))
-                .andExpect(jsonPath("$.status").value("ANNULEE"));
+        assertThat(reverse(transactionId)).isEqualTo(result("RELEASED", "ANNULEE"));
+        assertThat(reverse(transactionId)).isEqualTo(result("ALREADY_REVERSED", "ANNULEE"));
 
         assertBalance(card, 100_000, 0);
         assertThat(ledgerRepository.countByOperationIdAndType(transactionId, LedgerEntryType.RELEASE)).isEqualTo(1);
@@ -138,12 +133,11 @@ class ReversalIntegrationTest extends PostgresIntegrationTest {
         IssuedCard card = fixtures.cardWithBalance(100_000);
         UUID transactionId = UUID.randomUUID();
 
-        reverse(transactionId).andExpect(jsonPath("$.result").value("TOMBSTONED"))
-                .andExpect(jsonPath("$.status").value("ANNULEE"));
-        reverse(transactionId).andExpect(jsonPath("$.result").value("ALREADY_REVERSED"));
+        assertThat(reverse(transactionId)).isEqualTo(result("TOMBSTONED", "ANNULEE"));
+        assertThat(reverse(transactionId)).isEqualTo(result("ALREADY_REVERSED", "ANNULEE"));
         fixtures.authorize(transactionId, card, 5_000, "POS")
                 .andExpect(jsonPath("$.status").value("REFUSEE"))
-                .andExpect(jsonPath("$.refusalCode").value("BANQUE_INDISPONIBLE"));
+                .andExpect(jsonPath("$.declineCode").value("BANQUE_INDISPONIBLE"));
 
         assertBalance(card, 100_000, 0);
         assertThat(ledgerRepository.countByOperationIdAndType(transactionId, LedgerEntryType.HOLD)).isZero();
@@ -156,10 +150,9 @@ class ReversalIntegrationTest extends PostgresIntegrationTest {
     void a_refused_transaction_has_nothing_to_release() throws Exception {
         IssuedCard card = fixtures.cardWithBalance(1_000);
         UUID transactionId = UUID.randomUUID();
-        fixtures.authorize(transactionId, card, 5_000, "POS").andExpect(jsonPath("$.refusalCode").value("SOLDE_INSUFFISANT"));
+        fixtures.authorize(transactionId, card, 5_000, "POS").andExpect(jsonPath("$.declineCode").value("SOLDE_INSUFFISANT"));
 
-        reverse(transactionId).andExpect(jsonPath("$.result").value("NOTHING_TO_RELEASE"))
-                .andExpect(jsonPath("$.status").value("REFUSEE"));
+        assertThat(reverse(transactionId)).isEqualTo(result("NOTHING_TO_RELEASE", "REFUSEE"));
         assertBalance(card, 1_000, 0);
         assertThat(acknowledgements(transactionId)).singleElement()
                 .satisfies(ack -> assertThat(ack.get("refusalCode").asText()).isEqualTo("SOLDE_INSUFFISANT"));
@@ -171,31 +164,32 @@ class ReversalIntegrationTest extends PostgresIntegrationTest {
         UUID transactionId = UUID.randomUUID();
         fixtures.authorize(transactionId, card, 5_000, "ECOMMERCE").andExpect(jsonPath("$.pendingReason").value("OTP_REQUIRED"));
 
-        reverse(transactionId).andExpect(jsonPath("$.result").value("NOTHING_TO_RELEASE"))
-                .andExpect(jsonPath("$.status").value("ANNULEE"));
-        mvc.perform(post("/api/issuer/otp/verify").with(service())
-                        .header("X-Transaction-Id", transactionId.toString())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"transactionId\":\"" + transactionId + "\",\"otp\":\"123456\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("ANNULEE"));
+        assertThat(reverse(transactionId)).isEqualTo(result("NOTHING_TO_RELEASE", "ANNULEE"));
+        fixtures.verifyOtp(transactionId, "123456")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("ILLEGAL_TRANSITION"));
         assertBalance(card, 100_000, 0);
     }
 
+    /** Le reversal n'existe plus que par Kafka : aucun appelant ne peut en demander un en HTTP. */
     @Test
-    void a_reversal_needs_a_service_token_and_consistent_identifiers() throws Exception {
+    void no_caller_can_ask_for_a_reversal_over_http() throws Exception {
         UUID transactionId = UUID.randomUUID();
         String body = "{\"transactionId\":\"" + transactionId + "\",\"reason\":\"ISSUER_TIMEOUT\","
                 + "\"requestedAt\":\"" + Instant.now() + "\"}";
+        mvc.perform(post("/api/issuer/reversals").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isUnauthorized());
+        for (RequestPostProcessor caller : List.of(switchClient(), service())) {
+            mvc.perform(post("/api/issuer/reversals").with(caller).contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isForbidden());
+        }
         mvc.perform(post("/api/issuer/reversals").with(client(UUID.randomUUID()))
                         .contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isForbidden());
-        mvc.perform(post("/api/issuer/reversals").with(service()).header("X-Transaction-Id", UUID.randomUUID().toString())
-                        .contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isBadRequest());
-        mvc.perform(post("/api/issuer/reversals").with(service()).contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"transactionId\":\"" + transactionId + "\",\"reason\":\"PARCE_QUE\"}"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isNotFound());
         assertThat(Outbox.of(jdbc, transactionId)).isEmpty();
+    }
+
+    private static ReversalService.Result result(String result, String status) {
+        return new ReversalService.Result(ReversalResult.valueOf(result), TransactionStatus.valueOf(status));
     }
 }

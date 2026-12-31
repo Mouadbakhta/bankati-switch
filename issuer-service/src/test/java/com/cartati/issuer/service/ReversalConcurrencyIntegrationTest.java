@@ -15,13 +15,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.common.transaction.TransactionStatus;
-import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.domain.Channel;
 import com.cartati.issuer.domain.ReversalReason;
 import com.cartati.issuer.dto.CardData;
 import com.cartati.issuer.dto.IssuerAuthorizationRequest;
+import com.cartati.issuer.dto.MerchantData;
 import com.cartati.issuer.repository.AccountRepository;
 import com.cartati.issuer.repository.AuthorizationRepository;
 import com.cartati.issuer.support.IssuerFixtures;
@@ -63,9 +64,9 @@ class ReversalConcurrencyIntegrationTest extends PostgresIntegrationTest {
         try {
             for (int round = 0; round < ROUNDS; round++) {
                 UUID transactionId = UUID.randomUUID();
-                IssuerAuthorizationRequest request = new IssuerAuthorizationRequest(transactionId, 3_000L, "MAD",
-                        Channel.POS, "M-0001", "Librairie Atlas", "MA",
-                        new CardData(card.pan(), card.expiryMonth(), card.expiryYear(), card.cvv()), false,
+                IssuerAuthorizationRequest request = new IssuerAuthorizationRequest(transactionId, Channel.POS,
+                        3_000L, "MAD", new MerchantData("M-0001", "MA", "5411"),
+                        new CardData(card.pan(), card.expiryMonth(), card.expiryYear(), card.cvv()), null, null,
                         Instant.now());
                 CountDownLatch start = new CountDownLatch(1);
                 Future<?> authorization = pool.submit(() -> {

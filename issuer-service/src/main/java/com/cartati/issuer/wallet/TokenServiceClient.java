@@ -14,19 +14,18 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
-import com.cartati.issuer.common.security.ServiceTokenInterceptor;
+import com.cartati.issuer.common.security.ServiceCallInterceptor;
+import com.cartati.issuer.config.IssuerProperties;
+import com.cartati.issuer.domain.Card;
 
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
-import io.github.resilience4j.retry.Retry;
-import io.github.resilience4j.retry.RetryRegistry;
 
 /**
- * Provisioning d'un token chez le token-service (contrat token.yaml : POST /api/token/tokens), avec le jeton de
- * service de l'émetteur. Seul appel où le PAN quitte l'émetteur, dans le corps HTTPS vers le token-service, jamais
- * dans un log. Timeouts de connexion et de lecture ; CircuitBreaker {@code token-service} ; Retry autorisé car le
- * provisioning est idempotent (même carte et même appareil = même token).
+ * Création d'un token chez le token-service (contrat ABC, section 7.2), avec l'identité de service de l'émetteur. Le
+ * PAN ne sort jamais : seulement la référence de la carte, son BIN et ses 4 derniers chiffres. Timeouts de connexion
+ * et de lecture, CircuitBreaker {@code token-service} ; pas de nouvel essai, le contrat ne dit pas l'appel idempotent.
  */
 @Component
 public class TokenServiceClient {
@@ -34,22 +33,22 @@ public class TokenServiceClient {
     private static final String LB_SCHEME = "lb";
 
     private final RestClient client;
-    private final Retry retry;
+    private final String issuerId;
     private final CircuitBreaker circuitBreaker;
 
     public TokenServiceClient(TokenServiceProperties properties,
                               ObjectProvider<RestClient.Builder> builders,
-                              ObjectProvider<ServiceTokenInterceptor> serviceToken,
+                              ServiceCallInterceptor serviceCall,
                               ObjectProvider<DeferringLoadBalancerInterceptor> loadBalancer,
-                              RetryRegistry retries, CircuitBreakerRegistry circuitBreakers) {
+                              CircuitBreakerRegistry circuitBreakers, IssuerProperties issuer) {
         HttpClient http = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(properties.connectTimeout())
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(properties.readTimeout());
-        RestClient.Builder builder = builders.getObject().requestFactory(factory);
-        serviceToken.ifAvailable(builder::requestInterceptor);
+        RestClient.Builder builder = builders.getObject().requestFactory(factory)
+                .requestInterceptor(serviceCall);
         URI uri = URI.create(properties.baseUrl());
         if (LB_SCHEME.equals(uri.getScheme())) {
             builder.requestInterceptor(loadBalancer.getObject()).baseUrl("http://" + uri.getAuthority());
@@ -57,39 +56,24 @@ public class TokenServiceClient {
             builder.baseUrl(properties.baseUrl());
         }
         this.client = builder.build();
-        this.retry = retries.retry("token-service");
+        this.issuerId = issuer.issuerId();
         this.circuitBreaker = circuitBreakers.circuitBreaker("token-service");
     }
 
-    /** Corps de la demande (contrat token.yaml : ProvisioningRequest). */
-    record ProvisioningRequest(UUID cardId, UUID cardholderId, UUID userId, String deviceId, CardData card) {
-
-        @Override
-        public String toString() {
-            return "ProvisioningRequest[cardId=" + cardId + ", deviceId=" + deviceId + ", card=***]";
-        }
+    /** Corps de la demande (contrat ABC, section 7.2). */
+    record ProvisioningRequest(String issuerId, String cardRef, String bin, String last4, String cardholderRef) {
     }
 
-    record CardData(String pan, int expiryMonth, int expiryYear) {
-
-        @Override
-        public String toString() {
-            return "CardData[pan=***]";
-        }
+    public record TokenView(String token, String status, Instant createdAt) {
     }
 
-    /** Réponse (contrat token.yaml : TokenView), sans PAN complet. */
-    public record TokenView(String token, UUID cardId, String deviceId, String maskedPan, String status,
-                            Instant createdAt) {
-    }
-
-    public TokenView provision(UUID cardId, UUID cardholderId, UUID userId, String deviceId, String pan,
-                               int expiryMonth, int expiryYear) {
-        ProvisioningRequest body = new ProvisioningRequest(cardId, cardholderId, userId, deviceId,
-                new CardData(pan, expiryMonth, expiryYear));
+    public TokenView provision(Card card) {
+        // Forme masquée : 6 premiers et 4 derniers chiffres, inutile de déchiffrer le PAN
+        String masked = card.getMaskedPan();
+        ProvisioningRequest body = new ProvisioningRequest(issuerId, card.getCardRef(), masked.substring(0, 6),
+                masked.substring(masked.length() - 4), card.getCardholderId().toString());
         try {
-            TokenView view = Retry.decorateSupplier(retry, CircuitBreaker.decorateSupplier(circuitBreaker,
-                    () -> call(body))).get();
+            TokenView view = circuitBreaker.executeSupplier(() -> call(body));
             if (view == null || view.token() == null) {
                 throw new TokenServiceUnavailableException("réponse vide");
             }
@@ -101,7 +85,10 @@ public class TokenServiceClient {
 
     private TokenView call(ProvisioningRequest body) {
         try {
-            return client.post().uri("/api/token/tokens").contentType(MediaType.APPLICATION_JSON).body(body)
+            return client.post().uri("/api/token/tokens")
+                    // Obligatoire sur tout POST (section 3.1) ; la section 7.2 n'en fixe pas la valeur
+                    .header("Idempotency-Key", UUID.randomUUID().toString())
+                    .contentType(MediaType.APPLICATION_JSON).body(body)
                     .retrieve().body(TokenView.class);
         } catch (RestClientResponseException e) {
             throw new TokenServiceUnavailableException("HTTP " + e.getStatusCode().value());

@@ -1,10 +1,11 @@
 package com.cartati.issuer.web;
 
 import static com.cartati.issuer.support.IssuerFixtures.authorizationBody;
-import static org.hamcrest.Matchers.matchesPattern;
 import static com.cartati.issuer.support.TestJwt.client;
-import static com.cartati.issuer.support.TestJwt.service;
+import static com.cartati.issuer.support.TestJwt.switchClient;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -23,9 +24,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 
-import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.PostgresIntegrationTest;
+import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.domain.LedgerEntryType;
 import com.cartati.issuer.domain.ReversalTombstone;
 import com.cartati.issuer.repository.AccountRepository;
@@ -65,15 +67,15 @@ class AuthorizationIntegrationTest extends PostgresIntegrationTest {
 
         fixtures.authorize(transactionId, card, 12_550, "POS")
                 .andExpect(status().isOk())
-                .andExpect(header().string("X-Transaction-Id", transactionId.toString()))
+                .andExpect(header().doesNotExist("X-Transaction-Id"))
                 .andExpect(header().doesNotExist("Idempotent-Replayed"))
                 .andExpect(jsonPath("$.transactionId").value(transactionId.toString()))
                 .andExpect(jsonPath("$.status").value("AUTORISEE"))
-                .andExpect(jsonPath("$.authorizationCode").value(matchesPattern("^[A-Z0-9]{6}$")))
-                .andExpect(jsonPath("$.amount").value(12_550))
+                .andExpect(jsonPath("$.length()").value(9))
+                .andExpect(jsonPath("$.issuerId").value("BANK_C"))
                 .andExpect(jsonPath("$.maskedPan").value(matchesPattern("^453210\\*{6}\\d{4}$")))
-                .andExpect(jsonPath("$.refusalCode").doesNotExist())
-                .andExpect(jsonPath("$.respondedAt").exists());
+                .andExpect(jsonPath("$.declineCode").value(nullValue()))
+                .andExpect(jsonPath("$.decidedAt").exists());
 
         var account = accountRepository.findById(card.accountId()).orElseThrow();
         assertThat(account.getAvailable()).isEqualTo(Money.ofCents(100_000 - 12_550));
@@ -144,11 +146,13 @@ class AuthorizationIntegrationTest extends PostgresIntegrationTest {
         fixtures.authorize(badCvv, authorizationBody(badCvv, card.pan(), wrongCvv, card.expiryMonth(),
                         card.expiryYear(), 1_000, "POS"))
                 .andExpect(jsonPath("$.status").value("REFUSEE"))
-                .andExpect(jsonPath("$.refusalCode").value("FRAUDE_SUSPECTEE"));
+                .andExpect(jsonPath("$.declineCode").value("FRAUDE_SUSPECTEE"))
+                .andExpect(jsonPath("$.declineDetail").value("INVALID_CVV"));
         UUID badExpiry = UUID.randomUUID();
         fixtures.authorize(badExpiry, authorizationBody(badExpiry, card.pan(), card.cvv(), card.expiryMonth(),
                         card.expiryYear() + 1, 1_000, "POS"))
-                .andExpect(jsonPath("$.refusalCode").value("FRAUDE_SUSPECTEE"));
+                .andExpect(jsonPath("$.declineCode").value("FRAUDE_SUSPECTEE"))
+                .andExpect(jsonPath("$.declineDetail").value("INVALID_EXPIRY"));
         assertBalance(card, 100_000, 0);
     }
 
@@ -158,7 +162,8 @@ class AuthorizationIntegrationTest extends PostgresIntegrationTest {
         UUID transactionId = UUID.randomUUID();
         tombstoneRepository.save(ReversalTombstone.create(transactionId, "ISSUER_TIMEOUT", Instant.now()));
 
-        expectRefusal(transactionId, card, 1_000, "BANQUE_INDISPONIBLE");
+        expectRefusal(transactionId, card, 1_000, "BANQUE_INDISPONIBLE")
+                .andExpect(jsonPath("$.declineDetail").value("REVERSAL_ALREADY_RECEIVED"));
 
         assertBalance(card, 100_000, 0);
         assertThat(ledgerRepository.countByOperationIdAndType(transactionId, LedgerEntryType.HOLD)).isZero();
@@ -176,7 +181,7 @@ class AuthorizationIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(header().string("Idempotent-Replayed", "true"))
                 .andReturn().getResponse().getContentAsString();
 
-        assertThat(fixtures.json(second)).isEqualTo(fixtures.json(first));
+        assertThat(second).isEqualTo(first);
         assertBalance(card, 93_000, 7_000);
         assertThat(ledgerRepository.countByOperationIdAndType(transactionId, LedgerEntryType.HOLD)).isEqualTo(1);
     }
@@ -200,7 +205,7 @@ class AuthorizationIntegrationTest extends PostgresIntegrationTest {
 
         fixtures.authorize(transactionId, card, 2_000, "POS")
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_REUSED"));
         assertBalance(card, 99_000, 1_000);
     }
 
@@ -210,21 +215,21 @@ class AuthorizationIntegrationTest extends PostgresIntegrationTest {
         UUID transactionId = UUID.randomUUID();
         fixtures.authorize(transactionId, card, 1_000, "POS");
 
-        mvc.perform(get("/api/issuer/authorizations/" + transactionId).with(service()))
+        mvc.perform(get("/api/issuer/authorizations/" + transactionId).with(switchClient()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("AUTORISEE"));
-        mvc.perform(get("/api/issuer/authorizations/" + UUID.randomUUID()).with(service()))
+        mvc.perform(get("/api/issuer/authorizations/" + UUID.randomUUID()).with(switchClient()))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("TRANSACTION_INCONNUE"));
+                .andExpect(jsonPath("$.code").value("TRANSACTION_NOT_FOUND"));
     }
 
     @Test
-    void an_unknown_card_is_a_404_and_nothing_is_stored() throws Exception {
+    void an_unknown_card_is_invalid_and_nothing_is_stored() throws Exception {
         UUID transactionId = UUID.randomUUID();
-        fixtures.authorize(transactionId, authorizationBody(transactionId, "4532100000000000", "123", 1, 2030,
+        fixtures.authorize(transactionId, authorizationBody(transactionId, "4532100000000007", "123", 1, 2030,
                         1_000, "POS"))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value("CARTE_INCONNUE"));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_CARD"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM authorizations WHERE transaction_id = ?",
                 Long.class, transactionId)).isZero();
     }
@@ -234,25 +239,25 @@ class AuthorizationIntegrationTest extends PostgresIntegrationTest {
         IssuedCard card = fixtures.cardWithBalance(100_000);
         UUID transactionId = UUID.randomUUID();
 
-        // CVV obligatoire hors WALLET
+        // CVV obligatoire en ligne
         fixtures.authorize(transactionId, authorizationBody(transactionId, card.pan(), null, card.expiryMonth(),
-                        card.expiryYear(), 1_000, "POS"))
+                        card.expiryYear(), 1_000, "ECOMMERCE"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
         // Montant décimal
         fixtures.authorize(transactionId, authorizationBody(transactionId, card, 1_000, "POS")
                         .replace("\"amount\":1000", "\"amount\":10.5"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("MALFORMED_REQUEST"));
-        // En-tête X-Transaction-Id différent du corps
+                .andExpect(jsonPath("$.code").value("INVALID_AMOUNT"));
+        // Idempotency-Key différente du transactionId
         fixtures.authorize(UUID.randomUUID(), authorizationBody(transactionId, card, 1_000, "POS"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
         assertBalance(card, 100_000, 0);
     }
 
     @Test
-    void only_a_service_token_can_ask_for_an_authorization() throws Exception {
+    void only_the_switch_can_ask_for_an_authorization() throws Exception {
         IssuedCard card = fixtures.cardWithBalance(100_000);
         UUID transactionId = UUID.randomUUID();
         String body = authorizationBody(transactionId, card, 1_000, "POS");
@@ -265,11 +270,11 @@ class AuthorizationIntegrationTest extends PostgresIntegrationTest {
         assertBalance(card, 100_000, 0);
     }
 
-    private void expectRefusal(UUID transactionId, IssuedCard card, long amount, String code) throws Exception {
-        fixtures.authorize(transactionId, card, amount, "POS")
+    private ResultActions expectRefusal(UUID transactionId, IssuedCard card, long amount, String code) throws Exception {
+        return fixtures.authorize(transactionId, card, amount, "POS")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("REFUSEE"))
-                .andExpect(jsonPath("$.refusalCode").value(code))
+                .andExpect(jsonPath("$.declineCode").value(code))
                 .andExpect(jsonPath("$.authorizationCode").doesNotExist());
     }
 

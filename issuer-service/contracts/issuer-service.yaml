@@ -1,0 +1,1456 @@
+openapi: 3.0.3
+info:
+  title: CARTATI - Issuer Service
+  version: 1.0.0
+  description: |
+    API de la banque émettrice (équipe C), conforme à `CARTATI_Contrats_ABC_v1.0.md`.
+
+    - Montants : entiers en centimes (`2500` = 25,00 MAD). Dates : ISO 8601 en UTC.
+    - Un champ JSON inconnu est ignoré ; un champ facultatif absent ou `null` est équivalent.
+    - Un refus bancaire n'est pas une erreur HTTP : 200 avec `status: REFUSEE` et `declineCode`.
+    - PAN complet : seulement dans la demande d'autorisation, à l'émission d'une carte et à son affichage au porteur.
+servers:
+  - url: http://localhost:8085
+tags:
+  - name: Switch
+    description: Routes appelées uniquement par le switch (équipe B), section 6 du contrat
+  - name: Porteurs
+  - name: Comptes
+  - name: Cartes
+  - name: Portefeuille
+  - name: Notifications
+
+paths:
+  # ------------------------------------------------------------------ Switch
+  /api/issuer/authorizations:
+    post:
+      tags: [Switch]
+      operationId: authorize
+      summary: Décider une autorisation
+      description: |
+        Idempotent sur `transactionId`. OTP demandé seulement si `channel = ECOMMERCE`.
+        `card` pour `POS` et `ECOMMERCE`, `cardRef` pour `WALLET`, jamais les deux.
+      security: [{ clientId: [], clientSecret: [] }]
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AuthorizationRequest' }
+            examples:
+              ecommerce:
+                summary: Boutique en ligne (CVV obligatoire)
+                value:
+                  transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77
+                  channel: ECOMMERCE
+                  amount: 2500
+                  currency: MAD
+                  merchant: { merchantId: M-000123, country: MA, categoryCode: '5411' }
+                  card: { pan: '4532101234561236', expiryMonth: 12, expiryYear: 2028, cvv: '123' }
+                  issuerId: BANK_C
+                  requestedAt: '2026-12-16T10:15:30Z'
+              pos:
+                summary: Terminal du commerçant (CVV facultatif)
+                value:
+                  transactionId: 7c1d2e3f-4a5b-4c6d-8e7f-901a2b3c4d5e
+                  channel: POS
+                  amount: 9000
+                  currency: MAD
+                  merchant: { merchantId: M-000123, country: MA, categoryCode: '5411' }
+                  card: { pan: '4532101234561236', expiryMonth: 12, expiryYear: 2028 }
+                  issuerId: BANK_C
+                  requestedAt: '2026-12-16T10:18:00Z'
+              wallet:
+                summary: Paiement mobile, après résolution du token par le switch
+                value:
+                  transactionId: 5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d
+                  channel: WALLET
+                  amount: 8750
+                  currency: MAD
+                  merchant: { merchantId: M-000123, country: MA, categoryCode: '5411' }
+                  cardRef: cr_9a41d2f0b7c84e15a3d60f2b8c7e1d94
+                  issuerId: BANK_C
+                  requestedAt: '2026-12-16T10:20:00Z'
+      responses:
+        '200': { $ref: '#/components/responses/Decision' }
+        '400': { $ref: '#/components/responses/SwitchBadRequest' }
+        '401': { $ref: '#/components/responses/SwitchUnauthenticated' }
+        '403': { $ref: '#/components/responses/SwitchForbidden' }
+        '409': { $ref: '#/components/responses/IdempotencyConflict' }
+        '500': { $ref: '#/components/responses/SwitchInternalError' }
+        '503': { $ref: '#/components/responses/SwitchUnavailable' }
+
+  /api/issuer/authorizations/{transactionId}:
+    get:
+      tags: [Switch]
+      operationId: getAuthorization
+      summary: État actuel d'une autorisation
+      security: [{ clientId: [], clientSecret: [] }]
+      parameters:
+        - $ref: '#/components/parameters/TransactionId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: État actuel
+          headers:
+            X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthorizationState' }
+              example:
+                transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77
+                status: CAPTUREE
+                declineCode: null
+                declineDetail: null
+                pendingReason: null
+                otpAttemptsRemaining: null
+                maskedPan: 453210******1236
+                issuerId: BANK_C
+                decidedAt: '2026-12-16T10:16:02Z'
+                capturedAmount: 9000
+                refundedAmount: 3000
+        '400': { $ref: '#/components/responses/SwitchBadRequest' }
+        '401': { $ref: '#/components/responses/SwitchUnauthenticated' }
+        '403': { $ref: '#/components/responses/SwitchForbidden' }
+        '404': { $ref: '#/components/responses/TransactionNotFound' }
+        '500': { $ref: '#/components/responses/SwitchInternalError' }
+        '503': { $ref: '#/components/responses/SwitchUnavailable' }
+
+  /api/issuer/authorizations/{transactionId}/otp:
+    post:
+      tags: [Switch]
+      operationId: confirmOtp
+      summary: Confirmer l'OTP saisi par le porteur
+      description: |
+        3 essais au total. `Idempotency-Key` est le `transactionId` pour les 3 essais : le même code renvoyé est un
+        rejeu et ne consomme pas d'essai, un code différent est un nouvel essai.
+      security: [{ clientId: [], clientSecret: [] }]
+      parameters:
+        - $ref: '#/components/parameters/TransactionId'
+        - $ref: '#/components/parameters/TransactionIdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/OtpRequest' }
+            example: { otp: '123456' }
+      responses:
+        '200': { $ref: '#/components/responses/Decision' }
+        '400': { $ref: '#/components/responses/SwitchBadRequest' }
+        '401': { $ref: '#/components/responses/SwitchUnauthenticated' }
+        '403': { $ref: '#/components/responses/SwitchForbidden' }
+        '404': { $ref: '#/components/responses/TransactionNotFound' }
+        '409': { $ref: '#/components/responses/OperationConflict' }
+        '500': { $ref: '#/components/responses/SwitchInternalError' }
+        '503': { $ref: '#/components/responses/SwitchUnavailable' }
+
+  /api/issuer/authorizations/{transactionId}/capture:
+    post:
+      tags: [Switch]
+      operationId: capture
+      summary: Capturer la totalité du montant autorisé
+      description: Statut `AUTORISEE` obligatoire. Un montant différent du montant autorisé donne 400 `INVALID_AMOUNT`.
+      security: [{ clientId: [], clientSecret: [] }]
+      parameters:
+        - $ref: '#/components/parameters/TransactionId'
+        - $ref: '#/components/parameters/OperationIdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CaptureRequest' }
+            example: { operationId: a1c2e3f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b, amount: 9000 }
+      responses:
+        '200': { $ref: '#/components/responses/OperationResult' }
+        '400': { $ref: '#/components/responses/SwitchBadRequest' }
+        '401': { $ref: '#/components/responses/SwitchUnauthenticated' }
+        '403': { $ref: '#/components/responses/SwitchForbidden' }
+        '404': { $ref: '#/components/responses/TransactionNotFound' }
+        '409': { $ref: '#/components/responses/OperationConflict' }
+        '500': { $ref: '#/components/responses/SwitchInternalError' }
+        '503': { $ref: '#/components/responses/SwitchUnavailable' }
+
+  /api/issuer/authorizations/{transactionId}/cancel:
+    post:
+      tags: [Switch]
+      operationId: cancel
+      summary: Annuler une autorisation et libérer sa provision
+      description: Statut `AUTORISEE` obligatoire. Après un timeout, le switch envoie un reversal par Kafka, pas cette demande.
+      security: [{ clientId: [], clientSecret: [] }]
+      parameters:
+        - $ref: '#/components/parameters/TransactionId'
+        - $ref: '#/components/parameters/OperationIdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CancelRequest' }
+            example: { operationId: c3d4e5f6-7a8b-4c9d-8e0f-1a2b3c4d5e6f }
+      responses:
+        '200': { $ref: '#/components/responses/OperationResult' }
+        '400': { $ref: '#/components/responses/SwitchBadRequest' }
+        '401': { $ref: '#/components/responses/SwitchUnauthenticated' }
+        '403': { $ref: '#/components/responses/SwitchForbidden' }
+        '404': { $ref: '#/components/responses/TransactionNotFound' }
+        '409': { $ref: '#/components/responses/OperationConflict' }
+        '500': { $ref: '#/components/responses/SwitchInternalError' }
+        '503': { $ref: '#/components/responses/SwitchUnavailable' }
+
+  /api/issuer/authorizations/{transactionId}/refunds:
+    post:
+      tags: [Switch]
+      operationId: refund
+      summary: Rembourser tout ou partie d'une transaction capturée
+      description: La transaction reste `CAPTUREE` tant que `refundedAmount < capturedAmount`, puis passe `REMBOURSEE`.
+      security: [{ clientId: [], clientSecret: [] }]
+      parameters:
+        - $ref: '#/components/parameters/TransactionId'
+        - $ref: '#/components/parameters/OperationIdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefundRequest' }
+            example: { operationId: b7d4a5c6-8e9f-4a0b-9c1d-2e3f4a5b6c7d, amount: 3000, reason: Article retourné }
+      responses:
+        '200': { $ref: '#/components/responses/OperationResult' }
+        '400': { $ref: '#/components/responses/SwitchBadRequest' }
+        '401': { $ref: '#/components/responses/SwitchUnauthenticated' }
+        '403': { $ref: '#/components/responses/SwitchForbidden' }
+        '404': { $ref: '#/components/responses/TransactionNotFound' }
+        '409': { $ref: '#/components/responses/OperationConflict' }
+        '500': { $ref: '#/components/responses/SwitchInternalError' }
+        '503': { $ref: '#/components/responses/SwitchUnavailable' }
+
+  # ---------------------------------------------------------------- Porteurs
+  /api/issuer/cardholders:
+    post:
+      tags: [Porteurs]
+      operationId: createCardholder
+      summary: Ouvrir la relation bancaire d'un utilisateur (porteur et compte courant vide)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCardholderRequest' }
+      responses:
+        '201':
+          description: Porteur créé
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cardholder' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/issuer/cardholders/me:
+    get:
+      tags: [Porteurs]
+      operationId: getMyCardholder
+      summary: Le porteur connecté et ses comptes
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Porteur connecté
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cardholder' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/issuer/cardholders/{id}:
+    get:
+      tags: [Porteurs]
+      operationId: getCardholder
+      summary: Consulter un porteur et ses comptes (agent, administrateur)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Porteur
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cardholder' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ----------------------------------------------------------------- Comptes
+  /api/issuer/accounts/{id}:
+    get:
+      tags: [Comptes]
+      operationId: getAccount
+      summary: Soldes d'un compte
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Compte
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/issuer/accounts/{id}/ledger:
+    get:
+      tags: [Comptes]
+      operationId: getLedger
+      summary: Mouvements du compte, du plus récent au plus ancien
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page de mouvements
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LedgerEntryPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/issuer/accounts/{id}/operations:
+    get:
+      tags: [Comptes]
+      operationId: getOperations
+      summary: Opérations de paiement du compte, de la plus récente à la plus ancienne
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page d'opérations
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperationPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/issuer/accounts/{id}/deposits:
+    post:
+      tags: [Comptes]
+      operationId: deposit
+      summary: Versement au guichet, idempotent sur depositId
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DepositRequest' }
+      responses:
+        '200':
+          description: Versement déjà traité, réponse rejouée
+          headers:
+            Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Deposit' }
+        '201':
+          description: Versement crédité
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Deposit' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /api/issuer/accounts/{id}/kyc:
+    put:
+      tags: [Comptes]
+      operationId: changeKyc
+      summary: Niveau KYC d'un compte prépayé (fixe son plafond de solde)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kycLevel]
+              properties:
+                kycLevel: { $ref: '#/components/schemas/KycLevel' }
+      responses:
+        '200':
+          description: Compte à jour
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Account' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /api/issuer/accounts/{id}/cards:
+    get:
+      tags: [Comptes]
+      operationId: getAccountCards
+      summary: Cartes d'un compte (PAN masqués)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Cartes
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Card' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ------------------------------------------------------------------ Cartes
+  /api/issuer/cards:
+    post:
+      tags: [Cartes]
+      operationId: issueClassicCard
+      summary: Émettre une carte classique (PAN et CVV donnés une seule fois)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IssueCardRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/IssuedCard' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /api/issuer/cards/prepaid:
+    post:
+      tags: [Cartes]
+      operationId: issuePrepaidCard
+      summary: Émettre une prépayée et son compte vide
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IssuePrepaidCardRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/IssuedCard' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /api/issuer/cards/virtual:
+    post:
+      tags: [Cartes]
+      operationId: issueVirtualCard
+      summary: Créer une carte virtuelle temporaire sur un compte courant
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IssueVirtualCardRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/IssuedCard' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /api/issuer/cards/{id}:
+    get:
+      tags: [Cartes]
+      operationId: getCard
+      summary: Consulter une carte (PAN masqué)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/issuer/cards/{id}/topups:
+    post:
+      tags: [Cartes]
+      operationId: topUpCard
+      summary: Recharger une prépayée, idempotent sur topupId
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TopupRequest' }
+      responses:
+        '200':
+          description: Recharge déjà traitée, réponse rejouée
+          headers:
+            Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Topup' }
+        '201':
+          description: Recharge créditée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Topup' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /api/issuer/cards/{id}/close:
+    post:
+      tags: [Cartes]
+      operationId: closeCard
+      summary: Clôturer une prépayée (solde remboursé) ou révoquer une virtuelle ; idempotent
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refundAccountId: { type: string, format: uuid, nullable: true }
+      responses:
+        '200':
+          description: Carte clôturée
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardClosure' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /api/issuer/cards/{id}/block:
+    post:
+      tags: [Cartes]
+      operationId: blockCard
+      summary: Bloquer (TEMPORARY) ou mettre en opposition (LOST, STOLEN) ; idempotent
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { $ref: '#/components/schemas/BlockReason' }
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/issuer/cards/{id}/unblock:
+    post:
+      tags: [Cartes]
+      operationId: unblockCard
+      summary: Lever un blocage temporaire
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/issuer/cards/{id}/limits:
+    put:
+      tags: [Cartes]
+      operationId: changeCardLimits
+      summary: Modifier les plafonds jour et mois
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dailyLimit, monthlyLimit]
+              properties:
+                dailyLimit: { $ref: '#/components/schemas/PositiveAmount' }
+                monthlyLimit: { $ref: '#/components/schemas/PositiveAmount' }
+      responses:
+        '200': { $ref: '#/components/responses/Card' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /api/issuer/cards/{id}/reveal:
+    post:
+      tags: [Cartes]
+      operationId: revealCard
+      summary: Afficher le PAN complet à son porteur (jeton émis il y a moins de 120 s)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: PAN complet, jamais mis en cache
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RevealedCard' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ------------------------------------------------------------ Portefeuille
+  /api/issuer/cards/{id}/wallet:
+    post:
+      tags: [Portefeuille]
+      operationId: addCardToWallet
+      summary: Ajouter sa carte active au portefeuille mobile
+      description: L'émetteur demande un token au token-service, sans jamais lui envoyer le PAN. Aucun corps.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '201':
+          description: Token créé
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WalletToken' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  # ----------------------------------------------------------- Notifications
+  /api/issuer/notifications:
+    get:
+      tags: [Notifications]
+      operationId: getMyNotifications
+      summary: Boîte SMS simulée du porteur connecté, du plus récent au plus ancien
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page de messages, jamais mise en cache (elle contient des OTP)
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+components:
+  securitySchemes:
+    clientId:
+      type: apiKey
+      in: header
+      name: X-Client-Id
+      description: Toujours `SWITCH-SERVICE`
+    clientSecret:
+      type: apiKey
+      in: header
+      name: X-Client-Secret
+      description: Secret du switch (`SWITCH_SERVICE_CLIENT_SECRET`)
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    TransactionId:
+      name: transactionId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TransactionIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Égal au `transactionId`
+      schema: { type: string, format: uuid }
+    OperationIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Égal à l'`operationId` du corps
+      schema: { type: string, format: uuid }
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Repris tel quel ; généré s'il est absent
+      schema: { type: string, format: uuid }
+    Page:
+      name: page
+      in: query
+      required: false
+      schema: { type: integer, minimum: 0, default: 0 }
+    Size:
+      name: size
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+
+  headers:
+    CorrelationId:
+      description: Identifiant de corrélation de la requête
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotentReplayed:
+      description: Présent, avec la valeur `true`, seulement si la réponse est un rejeu
+      required: false
+      schema: { type: string, enum: ['true'] }
+    RetryAfter:
+      description: Secondes à attendre avant de réessayer
+      required: false
+      schema: { type: integer, minimum: 1 }
+    NoStore:
+      description: Toujours `no-store`
+      required: true
+      schema: { type: string, enum: [no-store] }
+
+  responses:
+    Decision:
+      description: Décision rendue (acceptée, refusée ou en attente), ou rejeu d'une décision
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+        Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Decision' }
+          examples:
+            AUTORISEE: { $ref: '#/components/examples/Accepted' }
+            REJEU: { $ref: '#/components/examples/Replayed' }
+            ATTENTE_OTP: { $ref: '#/components/examples/OtpRequired' }
+            OTP_FAUX: { $ref: '#/components/examples/OtpWrong' }
+            TIMEOUT: { $ref: '#/components/examples/IssuerTimeout' }
+            SOLDE_INSUFFISANT: { $ref: '#/components/examples/InsufficientFunds' }
+            CARTE_BLOQUEE: { $ref: '#/components/examples/CardBlocked' }
+            CARTE_EXPIREE: { $ref: '#/components/examples/CardExpired' }
+            PLAFOND_DEPASSE: { $ref: '#/components/examples/LimitExceeded' }
+            OTP_INVALIDE: { $ref: '#/components/examples/OtpInvalid' }
+            FRAUDE_CVV: { $ref: '#/components/examples/FraudCvv' }
+            FRAUDE_EXPIRATION: { $ref: '#/components/examples/FraudExpiry' }
+            FRAUDE_COMMERCANT: { $ref: '#/components/examples/FraudMerchant' }
+            BANQUE_INDISPONIBLE: { $ref: '#/components/examples/ReversalAlreadyReceived' }
+            BIN_INCONNU: { $ref: '#/components/examples/UnknownBin' }
+            TOKEN_INVALIDE: { $ref: '#/components/examples/InvalidToken' }
+    OperationResult:
+      description: Opération appliquée, ou rejeu de sa réponse
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+        Idempotent-Replayed: { $ref: '#/components/headers/IdempotentReplayed' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/OperationResult' }
+          examples:
+            CAPTURE:
+              value:
+                transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77
+                operationId: a1c2e3f4-5b6d-4e7f-8a9b-0c1d2e3f4a5b
+                operationType: CAPTURE
+                status: CAPTUREE
+                declineCode: null
+                capturedAmount: 9000
+                refundedAmount: 0
+                processedAt: '2026-12-16T10:30:00Z'
+            CANCEL:
+              value:
+                transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77
+                operationId: c3d4e5f6-7a8b-4c9d-8e0f-1a2b3c4d5e6f
+                operationType: CANCEL
+                status: ANNULEE
+                declineCode: null
+                capturedAmount: 0
+                refundedAmount: 0
+                processedAt: '2026-12-16T10:31:00Z'
+            REFUND_PARTIEL:
+              value:
+                transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77
+                operationId: b7d4a5c6-8e9f-4a0b-9c1d-2e3f4a5b6c7d
+                operationType: REFUND
+                status: CAPTUREE
+                declineCode: null
+                capturedAmount: 9000
+                refundedAmount: 3000
+                processedAt: '2026-12-16T11:05:00Z'
+    SwitchBadRequest:
+      description: Requête invalide
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/SwitchProblem' }
+          examples:
+            INVALID_REQUEST:
+              value: { type: 'about:blank', title: Requête invalide, status: 400, detail: 'Un seul moyen de paiement : card ou cardRef', code: INVALID_REQUEST, transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+            INVALID_AMOUNT:
+              value: { type: 'about:blank', title: Montant invalide, status: 400, detail: amount doit être un entier en centimes, code: INVALID_AMOUNT, transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+            INVALID_CARD:
+              value: { type: 'about:blank', title: Carte invalide, status: 400, detail: Carte inconnue ou données de carte invalides, code: INVALID_CARD, transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+            UNSUPPORTED_CHANNEL:
+              value: { type: 'about:blank', title: Canal non supporté, status: 400, detail: 'Canal attendu : POS, ECOMMERCE ou WALLET', code: UNSUPPORTED_CHANNEL, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+            IDEMPOTENCY_KEY_MISSING:
+              value: { type: 'about:blank', title: Clé d'idempotence manquante, status: 400, detail: L'en-tête Idempotency-Key est obligatoire, code: IDEMPOTENCY_KEY_MISSING, transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+    SwitchUnauthenticated:
+      description: X-Client-Id ou X-Client-Secret absent ou invalide
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/SwitchProblem' }
+          example: { type: 'about:blank', title: Non authentifié, status: 401, detail: Authentification absente ou invalide, code: UNAUTHENTICATED, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+    SwitchForbidden:
+      description: Appelant authentifié, mais ce n'est pas le switch
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/SwitchProblem' }
+          example: { type: 'about:blank', title: Accès refusé, status: 403, detail: Cette opération ne vous est pas permise, code: FORBIDDEN, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+    TransactionNotFound:
+      description: Transaction inconnue de l'émetteur
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/SwitchProblem' }
+          example: { type: 'about:blank', title: Transaction inconnue, status: 404, detail: Transaction inconnue, code: TRANSACTION_NOT_FOUND, transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+    IdempotencyConflict:
+      description: Clé réutilisée pour une autre demande, ou première demande encore en cours
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/SwitchProblem' }
+          examples:
+            IDEMPOTENCY_KEY_REUSED: { $ref: '#/components/examples/KeyReused' }
+            REQUEST_IN_PROGRESS: { $ref: '#/components/examples/InProgress' }
+    OperationConflict:
+      description: Conflit d'idempotence, transition interdite ou remboursement excessif
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/SwitchProblem' }
+          examples:
+            IDEMPOTENCY_KEY_REUSED: { $ref: '#/components/examples/KeyReused' }
+            REQUEST_IN_PROGRESS: { $ref: '#/components/examples/InProgress' }
+            ILLEGAL_TRANSITION:
+              value: { type: 'about:blank', title: Transition interdite, status: 409, detail: 'Transition interdite : CAPTUREE → ANNULEE', code: ILLEGAL_TRANSITION, transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+            REFUND_EXCEEDS_REMAINING:
+              summary: Remboursement seulement
+              value: { type: 'about:blank', title: Remboursement excessif, status: 409, detail: Le montant dépasse le restant remboursable, code: REFUND_EXCEEDS_REMAINING, transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+    SwitchInternalError:
+      description: Erreur interne, sans détail technique
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/SwitchProblem' }
+          example: { type: 'about:blank', title: Erreur interne, status: 500, detail: Erreur interne, code: INTERNAL_ERROR, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+    SwitchUnavailable:
+      description: Service surchargé ou indisponible
+      headers:
+        X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/SwitchProblem' }
+          example: { type: 'about:blank', title: Erreur interne, status: 503, detail: Service indisponible, code: INTERNAL_ERROR, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+
+    IssuedCard:
+      description: Carte émise. Seule réponse contenant le PAN complet et le CVV
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/IssuedCard' }
+    Card:
+      description: Carte (PAN masqué)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Card' }
+    BadRequest:
+      description: Requête invalide (`INVALID_REQUEST`, `INVALID_AMOUNT`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthenticated:
+      description: Jeton absent, invalide ou expiré (`UNAUTHENTICATED`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Rôle insuffisant (`FORBIDDEN`), ou mot de passe à ressaisir (`REAUTHENTIFICATION_REQUISE`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Ressource inconnue de l'appelant (`PORTEUR_INCONNU`, `COMPTE_INCONNU`, `CARTE_INCONNUE`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: |
+        État incompatible (`PORTEUR_EXISTANT`, `CARTE_CLOSE`, `CARTE_INACTIVE`, `OPPOSITION_DEFINITIVE`,
+        `PROVISIONS_EN_COURS`, `OPERATION_NON_SUPPORTEE`, `MODIFICATION_CONCURRENTE`, `IDEMPOTENCY_KEY_REUSED`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unprocessable:
+      description: |
+        Règle de la banque non respectée (`PLAFOND_KYC_DEPASSE`, `SOLDE_INSUFFISANT`, `COMPTE_INVALIDE`,
+        `PLAFONDS_INVALIDES`, `CARTE_VIRTUELLE_INVALIDE`)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unavailable:
+      description: Token-service indisponible (`TOKEN_SERVICE_INDISPONIBLE`)
+      headers:
+        Retry-After:
+          description: Secondes à attendre avant de réessayer
+          required: true
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  examples:
+    Accepted:
+      summary: Paiement accepté
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: AUTORISEE, declineCode: null, declineDetail: null, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    Replayed:
+      summary: 'Rejeu : même corps que la première réponse, avec l''en-tête Idempotent-Replayed: true'
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: AUTORISEE, declineCode: null, declineDetail: null, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    OtpRequired:
+      summary: Paiement en ligne, OTP envoyé au porteur
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: EN_ATTENTE, declineCode: null, declineDetail: null, pendingReason: OTP_REQUIRED, otpAttemptsRemaining: 3, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    OtpWrong:
+      summary: Code faux, il reste des essais
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: EN_ATTENTE, declineCode: null, declineDetail: null, pendingReason: OTP_REQUIRED, otpAttemptsRemaining: 2, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    IssuerTimeout:
+      summary: Posé par le switch quand l'émetteur n'a pas répondu à temps, jamais renvoyé par l'émetteur
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: EN_ATTENTE, declineCode: null, declineDetail: null, pendingReason: ISSUER_TIMEOUT, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:36Z' }
+    InsufficientFunds:
+      summary: Solde insuffisant
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: REFUSEE, declineCode: SOLDE_INSUFFISANT, declineDetail: null, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    CardBlocked:
+      summary: Carte bloquée, en opposition ou clôturée
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: REFUSEE, declineCode: CARTE_BLOQUEE, declineDetail: null, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    CardExpired:
+      summary: Carte expirée, ou virtuelle à usage unique déjà utilisée
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: REFUSEE, declineCode: CARTE_EXPIREE, declineDetail: null, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    LimitExceeded:
+      summary: Plafond dépassé
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: REFUSEE, declineCode: PLAFOND_DEPASSE, declineDetail: null, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    OtpInvalid:
+      summary: Troisième code faux, ou code expiré
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: REFUSEE, declineCode: OTP_INVALIDE, declineDetail: null, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:17:40Z' }
+    FraudCvv:
+      summary: CVV faux
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: REFUSEE, declineCode: FRAUDE_SUSPECTEE, declineDetail: INVALID_CVV, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    FraudExpiry:
+      summary: Date d'expiration différente de celle de la carte
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: REFUSEE, declineCode: FRAUDE_SUSPECTEE, declineDetail: INVALID_EXPIRY, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    FraudMerchant:
+      summary: Carte virtuelle utilisée chez un commerçant non permis
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: REFUSEE, declineCode: FRAUDE_SUSPECTEE, declineDetail: MERCHANT_NOT_ALLOWED, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453212******1230, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    ReversalAlreadyReceived:
+      summary: Un reversal est arrivé avant l'autorisation (pierre tombale)
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: REFUSEE, declineCode: BANQUE_INDISPONIBLE, declineDetail: REVERSAL_ALREADY_RECEIVED, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    UnknownBin:
+      summary: Posé par le switch (aucun émetteur pour ce BIN), jamais renvoyé par l'émetteur
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: REFUSEE, declineCode: BIN_INCONNU, declineDetail: null, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 999999******1236, issuerId: null, decidedAt: '2026-12-16T10:15:31Z' }
+    InvalidToken:
+      summary: Posé par le switch (token ou cryptogramme refusé), jamais renvoyé par l'émetteur
+      value: { transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, status: REFUSEE, declineCode: TOKEN_INVALIDE, declineDetail: CRYPTOGRAM_INVALID, pendingReason: null, otpAttemptsRemaining: null, maskedPan: 453210******1236, issuerId: BANK_C, decidedAt: '2026-12-16T10:15:31Z' }
+    KeyReused:
+      value: { type: 'about:blank', title: Clé d'idempotence déjà utilisée, status: 409, detail: Cette clé d'idempotence a déjà servi pour une demande différente, code: IDEMPOTENCY_KEY_REUSED, transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+    InProgress:
+      summary: 'Avec l''en-tête Retry-After: 1'
+      value: { type: 'about:blank', title: Demande en cours, status: 409, detail: La première demande avec cette clé est encore en cours, code: REQUEST_IN_PROGRESS, transactionId: 3f8e1c52-7b0a-4d19-9f64-2a5b8c1d0e77, correlationId: 9d0c1b2a-3f4e-4d5c-8b6a-7f8e9d0c1b2a }
+
+  schemas:
+    # --------------------------------------------------------------- Types
+    PositiveAmount:
+      type: integer
+      format: int64
+      minimum: 1
+      description: Centimes
+    Amount:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Centimes
+    MaskedPan:
+      type: string
+      pattern: '^[0-9]{6}\*{3,9}[0-9]{4}$'
+      example: 453210******1236
+    TransactionStatus:
+      type: string
+      enum: [EN_ATTENTE, AUTORISEE, REFUSEE, ANNULEE, CAPTUREE, REMBOURSEE]
+    Channel:
+      type: string
+      enum: [POS, ECOMMERCE, WALLET]
+    DeclineCode:
+      type: string
+      nullable: true
+      description: |
+        Renseigné si et seulement si `status = REFUSEE`. `BIN_INCONNU` et `TOKEN_INVALIDE` sont posés par le switch.
+      enum: [SOLDE_INSUFFISANT, CARTE_BLOQUEE, CARTE_EXPIREE, PLAFOND_DEPASSE, OTP_INVALIDE, FRAUDE_SUSPECTEE, BANQUE_INDISPONIBLE, BIN_INCONNU, TOKEN_INVALIDE, null]
+    PendingReason:
+      type: string
+      nullable: true
+      description: Renseigné si et seulement si `status = EN_ATTENTE`. `ISSUER_TIMEOUT` est posé par le switch.
+      enum: [OTP_REQUIRED, ISSUER_TIMEOUT, null]
+    CardType:
+      type: string
+      enum: [CLASSIC, PREPAID, VIRTUAL]
+    BlockReason:
+      type: string
+      enum: [TEMPORARY, LOST, STOLEN]
+    VirtualUsage:
+      type: string
+      enum: [SINGLE_USE, DURATION]
+    KycLevel:
+      type: string
+      enum: [BASIC, VERIFIED, FULL]
+
+    # -------------------------------------------------------------- Switch
+    AuthorizationRequest:
+      type: object
+      required: [transactionId, channel, amount, currency, merchant, requestedAt]
+      properties:
+        transactionId: { type: string, format: uuid }
+        channel: { $ref: '#/components/schemas/Channel' }
+        amount: { $ref: '#/components/schemas/PositiveAmount' }
+        currency: { type: string, enum: [MAD] }
+        merchant: { $ref: '#/components/schemas/Merchant' }
+        card: { $ref: '#/components/schemas/CardData' }
+        cardRef:
+          type: string
+          nullable: true
+          pattern: '^cr_[0-9a-f]{8,61}$'
+          description: Référence de carte chez l'émetteur, obligatoire si `channel = WALLET`
+        issuerId: { type: string, nullable: true, description: 'S''il est présent, doit être `BANK_C`' }
+        requestedAt: { type: string, format: date-time }
+    Merchant:
+      type: object
+      required: [merchantId, country, categoryCode]
+      properties:
+        merchantId: { type: string, minLength: 1, maxLength: 64, example: M-000123 }
+        country: { type: string, pattern: '^[A-Z]{2}$', description: ISO 3166-1 alpha-2, example: MA }
+        categoryCode: { type: string, pattern: '^[0-9]{4}$', example: '5411' }
+    CardData:
+      type: object
+      nullable: true
+      description: Obligatoire si `channel` est `POS` ou `ECOMMERCE`
+      required: [pan, expiryMonth, expiryYear]
+      properties:
+        pan: { type: string, pattern: '^[0-9]{13,19}$', description: Clé de Luhn valide }
+        expiryMonth: { type: integer, minimum: 1, maximum: 12 }
+        expiryYear: { type: integer, minimum: 1000, maximum: 9999 }
+        cvv:
+          type: string
+          nullable: true
+          pattern: '^[0-9]{3,4}$'
+          description: Obligatoire en `ECOMMERCE`, facultatif en `POS` mais vérifié s'il est présent
+    OtpRequest:
+      type: object
+      required: [otp]
+      properties:
+        otp: { type: string, pattern: '^[0-9]{6}$' }
+    CaptureRequest:
+      type: object
+      required: [operationId, amount]
+      properties:
+        operationId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/PositiveAmount' }
+    CancelRequest:
+      type: object
+      required: [operationId]
+      properties:
+        operationId: { type: string, format: uuid }
+    RefundRequest:
+      type: object
+      required: [operationId, amount]
+      properties:
+        operationId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/PositiveAmount' }
+        reason: { type: string, nullable: true, maxLength: 255 }
+    Decision:
+      type: object
+      additionalProperties: false
+      required: [transactionId, status, declineCode, declineDetail, pendingReason, otpAttemptsRemaining, maskedPan, issuerId, decidedAt]
+      properties:
+        transactionId: { type: string, format: uuid }
+        status: { type: string, enum: [AUTORISEE, REFUSEE, EN_ATTENTE] }
+        declineCode: { $ref: '#/components/schemas/DeclineCode' }
+        declineDetail: { type: string, nullable: true, description: 'Informatif, jamais utilisé pour la logique' }
+        pendingReason: { $ref: '#/components/schemas/PendingReason' }
+        otpAttemptsRemaining: { type: integer, nullable: true, minimum: 1, maximum: 3 }
+        maskedPan: { $ref: '#/components/schemas/MaskedPan' }
+        issuerId: { type: string, nullable: true }
+        decidedAt: { type: string, format: date-time }
+    AuthorizationState:
+      type: object
+      additionalProperties: false
+      required: [transactionId, status, declineCode, declineDetail, pendingReason, otpAttemptsRemaining, maskedPan, issuerId, decidedAt, capturedAmount, refundedAmount]
+      properties:
+        transactionId: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/TransactionStatus' }
+        declineCode: { $ref: '#/components/schemas/DeclineCode' }
+        declineDetail: { type: string, nullable: true, description: 'Informatif, jamais utilisé pour la logique' }
+        pendingReason: { $ref: '#/components/schemas/PendingReason' }
+        otpAttemptsRemaining: { type: integer, nullable: true, minimum: 1, maximum: 3 }
+        maskedPan: { $ref: '#/components/schemas/MaskedPan' }
+        issuerId: { type: string, nullable: true }
+        decidedAt: { type: string, format: date-time }
+        capturedAmount: { $ref: '#/components/schemas/Amount' }
+        refundedAmount: { $ref: '#/components/schemas/Amount' }
+    OperationResult:
+      type: object
+      additionalProperties: false
+      required: [transactionId, operationId, operationType, status, declineCode, capturedAmount, refundedAmount, processedAt]
+      properties:
+        transactionId: { type: string, format: uuid }
+        operationId: { type: string, format: uuid }
+        operationType: { type: string, enum: [CAPTURE, CANCEL, REFUND] }
+        status: { $ref: '#/components/schemas/TransactionStatus' }
+        declineCode: { $ref: '#/components/schemas/DeclineCode' }
+        capturedAmount: { $ref: '#/components/schemas/Amount' }
+        refundedAmount: { $ref: '#/components/schemas/Amount' }
+        processedAt: { type: string, format: date-time }
+    SwitchProblem:
+      type: object
+      required: [type, title, status, detail, code, correlationId]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        code:
+          type: string
+          enum: [INVALID_REQUEST, INVALID_AMOUNT, INVALID_CARD, UNSUPPORTED_CHANNEL, IDEMPOTENCY_KEY_MISSING, IDEMPOTENCY_KEY_REUSED, REQUEST_IN_PROGRESS, ILLEGAL_TRANSITION, REFUND_EXCEEDS_REMAINING, TRANSACTION_NOT_FOUND, UNAUTHENTICATED, FORBIDDEN, INTERNAL_ERROR]
+        transactionId: { type: string, format: uuid }
+        correlationId: { type: string, format: uuid }
+        errors: { $ref: '#/components/schemas/FieldErrors' }
+    FieldErrors:
+      type: object
+      description: Champ en cause et message, jamais la valeur reçue
+      additionalProperties: { type: string }
+
+    # ------------------------------------------------------------- Porteur
+    Problem:
+      type: object
+      required: [type, title, status, detail, code, correlationId]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        code: { type: string, description: Code stable }
+        transactionId: { type: string, format: uuid }
+        correlationId: { type: string, format: uuid }
+        errors: { $ref: '#/components/schemas/FieldErrors' }
+    CreateCardholderRequest:
+      type: object
+      required: [userId, firstName, lastName]
+      properties:
+        userId: { type: string, format: uuid }
+        firstName: { type: string, minLength: 1, maxLength: 100 }
+        lastName: { type: string, minLength: 1, maxLength: 100 }
+        phoneNumber: { type: string, nullable: true, pattern: '^0[5-7][0-9]{8}$' }
+    Cardholder:
+      type: object
+      additionalProperties: false
+      required: [id, userId, firstName, lastName, accounts, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: string, format: uuid }
+        firstName: { type: string }
+        lastName: { type: string }
+        phoneNumber: { type: string }
+        accounts:
+          type: array
+          items: { $ref: '#/components/schemas/Account' }
+        createdAt: { type: string, format: date-time }
+    Account:
+      type: object
+      additionalProperties: false
+      required: [id, cardholderId, type, status, currency, available, held, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        cardholderId: { type: string, format: uuid }
+        type: { type: string, enum: [CURRENT, PREPAID] }
+        status: { type: string, enum: [OPEN, CLOSED] }
+        currency: { type: string, enum: [MAD] }
+        available: { $ref: '#/components/schemas/Amount' }
+        held: { $ref: '#/components/schemas/Amount' }
+        kycLevel: { $ref: '#/components/schemas/KycLevel' }
+        maxBalance: { $ref: '#/components/schemas/Amount' }
+        createdAt: { type: string, format: date-time }
+    LedgerEntry:
+      type: object
+      additionalProperties: false
+      required: [id, type, amount, operationId, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [DEPOSIT, HOLD, RELEASE, CAPTURE, REFUND, TOPUP, TRANSFER_OUT, TRANSFER_IN] }
+        amount: { $ref: '#/components/schemas/PositiveAmount' }
+        operationId: { type: string, format: uuid }
+        transactionId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+    LedgerEntryPage:
+      type: object
+      additionalProperties: false
+      required: [content, page, size, totalElements, totalPages]
+      properties:
+        content:
+          type: array
+          items: { $ref: '#/components/schemas/LedgerEntry' }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer, format: int64 }
+        totalPages: { type: integer }
+    Operation:
+      type: object
+      additionalProperties: false
+      required: [transactionId, type, status, amount, capturedAmount, refundedAmount, currency, merchantId, maskedPan, channel, createdAt]
+      properties:
+        transactionId: { type: string, format: uuid }
+        type: { type: string, enum: [PAYMENT] }
+        status: { $ref: '#/components/schemas/TransactionStatus' }
+        declineCode: { $ref: '#/components/schemas/DeclineCode' }
+        pendingReason: { $ref: '#/components/schemas/PendingReason' }
+        amount: { $ref: '#/components/schemas/PositiveAmount' }
+        capturedAmount: { $ref: '#/components/schemas/Amount' }
+        refundedAmount: { $ref: '#/components/schemas/Amount' }
+        currency: { type: string, enum: [MAD] }
+        merchantId: { type: string }
+        maskedPan: { $ref: '#/components/schemas/MaskedPan' }
+        cardId: { type: string, format: uuid }
+        channel: { $ref: '#/components/schemas/Channel' }
+        createdAt: { type: string, format: date-time }
+        capturedAt: { type: string, format: date-time }
+    OperationPage:
+      type: object
+      additionalProperties: false
+      required: [content, page, size, totalElements, totalPages]
+      properties:
+        content:
+          type: array
+          items: { $ref: '#/components/schemas/Operation' }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer, format: int64 }
+        totalPages: { type: integer }
+    DepositRequest:
+      type: object
+      required: [depositId, amount]
+      properties:
+        depositId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/PositiveAmount' }
+    Deposit:
+      type: object
+      additionalProperties: false
+      required: [depositId, accountId, amount, depositedAt]
+      properties:
+        depositId: { type: string, format: uuid }
+        accountId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/PositiveAmount' }
+        depositedAt: { type: string, format: date-time }
+    TopupRequest:
+      type: object
+      required: [topupId, amount]
+      properties:
+        topupId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/PositiveAmount' }
+        sourceAccountId: { type: string, format: uuid, nullable: true, description: 'Absent : espèces au guichet (agent)' }
+    Topup:
+      type: object
+      additionalProperties: false
+      required: [topupId, cardId, accountId, amount, toppedUpAt]
+      properties:
+        topupId: { type: string, format: uuid }
+        cardId: { type: string, format: uuid }
+        accountId: { type: string, format: uuid }
+        sourceAccountId: { type: string, format: uuid }
+        amount: { $ref: '#/components/schemas/PositiveAmount' }
+        toppedUpAt: { type: string, format: date-time }
+    IssueCardRequest:
+      type: object
+      required: [accountId]
+      properties:
+        accountId: { type: string, format: uuid }
+        dailyLimit: { type: integer, format: int64, minimum: 1, nullable: true }
+        monthlyLimit: { type: integer, format: int64, minimum: 1, nullable: true }
+    IssuePrepaidCardRequest:
+      type: object
+      required: [cardholderId]
+      properties:
+        cardholderId: { type: string, format: uuid }
+        kycLevel: { $ref: '#/components/schemas/KycLevel' }
+        dailyLimit: { type: integer, format: int64, minimum: 1, nullable: true }
+        monthlyLimit: { type: integer, format: int64, minimum: 1, nullable: true }
+    IssueVirtualCardRequest:
+      type: object
+      required: [fundingAccountId, maxAmount, usage]
+      properties:
+        fundingAccountId: { type: string, format: uuid }
+        maxAmount: { $ref: '#/components/schemas/PositiveAmount' }
+        usage: { $ref: '#/components/schemas/VirtualUsage' }
+        validityMinutes: { type: integer, minimum: 1, nullable: true }
+        merchantId: { type: string, maxLength: 64, nullable: true }
+    Card:
+      type: object
+      additionalProperties: false
+      required: [id, accountId, cardholderId, type, maskedPan, expiryMonth, expiryYear, status, dailyLimit, monthlyLimit, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        accountId: { type: string, format: uuid }
+        cardholderId: { type: string, format: uuid }
+        type: { $ref: '#/components/schemas/CardType' }
+        maskedPan: { $ref: '#/components/schemas/MaskedPan' }
+        expiryMonth: { type: integer, minimum: 1, maximum: 12 }
+        expiryYear: { type: integer }
+        status: { type: string, enum: [ACTIVE, BLOCKED, CLOSED, USED] }
+        blockReason: { $ref: '#/components/schemas/BlockReason' }
+        blockedAt: { type: string, format: date-time }
+        dailyLimit: { $ref: '#/components/schemas/PositiveAmount' }
+        monthlyLimit: { $ref: '#/components/schemas/PositiveAmount' }
+        createdAt: { type: string, format: date-time }
+        closedAt: { type: string, format: date-time }
+        virtualUsage: { $ref: '#/components/schemas/VirtualUsage' }
+        validUntil: { type: string, format: date-time }
+        maxAmount: { $ref: '#/components/schemas/PositiveAmount' }
+        allowedMerchantId: { type: string }
+    IssuedCard:
+      type: object
+      additionalProperties: false
+      required: [card, pan, cvv]
+      properties:
+        card: { $ref: '#/components/schemas/Card' }
+        pan: { type: string, pattern: '^[0-9]{16}$' }
+        cvv: { type: string, pattern: '^[0-9]{3}$' }
+    CardClosure:
+      type: object
+      additionalProperties: false
+      required: [card, refundedAmount]
+      properties:
+        card: { $ref: '#/components/schemas/Card' }
+        refundedAmount: { $ref: '#/components/schemas/Amount' }
+        refundAccountId: { type: string, format: uuid }
+    RevealedCard:
+      type: object
+      additionalProperties: false
+      required: [cardId, pan, expiryMonth, expiryYear]
+      properties:
+        cardId: { type: string, format: uuid }
+        pan: { type: string, pattern: '^[0-9]{16}$' }
+        expiryMonth: { type: integer, minimum: 1, maximum: 12 }
+        expiryYear: { type: integer }
+    WalletToken:
+      type: object
+      additionalProperties: false
+      required: [token, cardId, maskedPan, status, createdAt]
+      properties:
+        token: { type: string, example: tok_7c2e9a }
+        cardId: { type: string, format: uuid }
+        maskedPan: { $ref: '#/components/schemas/MaskedPan' }
+        status: { type: string, enum: [ACTIVE, REVOKED, EXPIRED] }
+        createdAt: { type: string, format: date-time }
+    Notification:
+      type: object
+      additionalProperties: false
+      required: [id, type, message, sentAt]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [OTP, PAYMENT_ALERT, CARD_EVENT] }
+        transactionId: { type: string, format: uuid }
+        message: { type: string }
+        sentAt: { type: string, format: date-time }
+    NotificationPage:
+      type: object
+      additionalProperties: false
+      required: [content, page, size, totalElements, totalPages]
+      properties:
+        content:
+          type: array
+          items: { $ref: '#/components/schemas/Notification' }
+        page: { type: integer }
+        size: { type: integer }
+        totalElements: { type: integer, format: int64 }
+        totalPages: { type: integer }

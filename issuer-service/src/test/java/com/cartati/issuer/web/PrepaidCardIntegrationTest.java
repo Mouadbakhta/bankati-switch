@@ -55,6 +55,7 @@ class PrepaidCardIntegrationTest extends PostgresIntegrationTest {
         IssuedCard card = fixtures.prepaid(holder, null);
 
         assertThat(card.accountId()).isNotEqualTo(holder.currentAccountId());
+        assertThat(card.pan()).startsWith("453211");
         mvc.perform(get("/api/issuer/cards/" + card.cardId()).with(client(holder.userId())))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.type").value("PREPAID"))
@@ -93,7 +94,7 @@ class PrepaidCardIntegrationTest extends PostgresIntegrationTest {
         // Même clé pour une autre recharge : conflit, rien de crédité
         fixtures.topUp(card.cardId(), topupId, 60_000, null, agent())
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_REUSED"));
         assertAccount(card.accountId(), 50_000, 0);
     }
 
@@ -192,11 +193,11 @@ class PrepaidCardIntegrationTest extends PostgresIntegrationTest {
 
         fixtures.authorize(UUID.randomUUID(), card, 5_001, "POS")
                 .andExpect(jsonPath("$.status").value("REFUSEE"))
-                .andExpect(jsonPath("$.refusalCode").value("SOLDE_INSUFFISANT"));
+                .andExpect(jsonPath("$.declineCode").value("SOLDE_INSUFFISANT"));
         fixtures.authorize(UUID.randomUUID(), card, 5_000, "POS")
                 .andExpect(jsonPath("$.status").value("AUTORISEE"));
         fixtures.authorize(UUID.randomUUID(), card, 1, "POS")
-                .andExpect(jsonPath("$.refusalCode").value("SOLDE_INSUFFISANT"));
+                .andExpect(jsonPath("$.declineCode").value("SOLDE_INSUFFISANT"));
         assertAccount(card.accountId(), 0, 5_000);
     }
 
@@ -269,7 +270,7 @@ class PrepaidCardIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("CARTE_CLOSE"));
         fixtures.authorize(UUID.randomUUID(), card, 100, "POS")
-                .andExpect(jsonPath("$.refusalCode").value("CARTE_BLOQUEE"));
+                .andExpect(jsonPath("$.declineCode").value("CARTE_BLOQUEE"));
         mvc.perform(post("/api/issuer/cards/" + card.cardId() + "/unblock").with(agent()))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("CARTE_CLOSE"));

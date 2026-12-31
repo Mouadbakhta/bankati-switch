@@ -1,7 +1,7 @@
 package com.cartati.issuer.support;
 
 import static com.cartati.issuer.support.TestJwt.agent;
-import static com.cartati.issuer.support.TestJwt.service;
+import static com.cartati.issuer.support.TestJwt.switchClient;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -18,6 +18,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 /** Mise en place par l'API : porteur, compte alimenté, carte émise (seul moment où PAN et CVV sont connus). */
 public final class IssuerFixtures {
+
+    private static final String MERCHANT =
+            "\"merchant\":{\"merchantId\":\"M-0001\",\"country\":\"MA\",\"categoryCode\":\"5411\"}";
 
     private final MockMvc mvc;
     private final ObjectMapper objectMapper;
@@ -126,8 +129,7 @@ public final class IssuerFixtures {
                                            int expiryYear, long amount, String channel) {
         String cvvField = cvv == null ? "" : ",\"cvv\":\"" + cvv + "\"";
         return "{\"transactionId\":\"" + transactionId + "\",\"amount\":" + amount + ",\"currency\":\"MAD\","
-                + "\"channel\":\"" + channel + "\",\"merchantId\":\"M-0001\",\"merchantName\":\"Librairie Atlas\","
-                + "\"merchantCountry\":\"MA\",\"card\":{\"pan\":\"" + pan + "\",\"expiryMonth\":" + expiryMonth
+                + "\"channel\":\"" + channel + "\"," + MERCHANT + ",\"card\":{\"pan\":\"" + pan + "\",\"expiryMonth\":" + expiryMonth
                 + ",\"expiryYear\":" + expiryYear + cvvField + "},\"requestedAt\":\"" + Instant.now() + "\"}";
     }
 
@@ -135,29 +137,45 @@ public final class IssuerFixtures {
         return authorize(transactionId, authorizationBody(transactionId, card, amount, channel));
     }
 
+    /** Corps d'un paiement WALLET : la carte est désignée par sa référence. */
+    public static String walletBody(UUID transactionId, String cardRef, long amount) {
+        return "{\"transactionId\":\"" + transactionId + "\",\"amount\":" + amount + ",\"currency\":\"MAD\","
+                + "\"channel\":\"WALLET\"," + MERCHANT + ",\"cardRef\":\"" + cardRef + "\",\"requestedAt\":\""
+                + Instant.now() + "\"}";
+    }
+
     public ResultActions authorize(UUID transactionId, String body) throws Exception {
-        return mvc.perform(post("/api/issuer/authorizations").with(service())
-                .header("X-Transaction-Id", transactionId.toString())
-                .contentType(MediaType.APPLICATION_JSON).content(body));
+        return switchPost("", transactionId, body);
     }
 
-    /** Capture telle que le switch la demande (X-Transaction-Id et Idempotency-Key = transactionId). */
+    /** Code saisi par le porteur ; la clé d'idempotence est le transactionId pour tous les essais. */
+    public ResultActions verifyOtp(UUID transactionId, String otp) throws Exception {
+        return switchPost("/" + transactionId + "/otp", transactionId, "{\"otp\":\"" + otp + "\"}");
+    }
+
     public ResultActions capture(UUID transactionId, long amount) throws Exception {
-        return mvc.perform(post("/api/issuer/captures").with(service())
-                .header("X-Transaction-Id", transactionId.toString())
-                .header("Idempotency-Key", transactionId.toString())
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"transactionId\":\"" + transactionId + "\",\"amount\":" + amount + "}"));
+        return capture(UUID.randomUUID(), transactionId, amount);
     }
 
-    /** Remboursement tel que le switch le demande (Idempotency-Key = refundId, X-Transaction-Id = transactionId). */
-    public ResultActions refund(UUID refundId, UUID transactionId, long amount) throws Exception {
-        return mvc.perform(post("/api/issuer/refunds").with(service())
-                .header("X-Transaction-Id", transactionId.toString())
-                .header("Idempotency-Key", refundId.toString())
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"refundId\":\"" + refundId + "\",\"transactionId\":\"" + transactionId
-                        + "\",\"amount\":" + amount + "}"));
+    public ResultActions capture(UUID operationId, UUID transactionId, long amount) throws Exception {
+        return switchPost("/" + transactionId + "/capture", operationId,
+                "{\"operationId\":\"" + operationId + "\",\"amount\":" + amount + "}");
+    }
+
+    public ResultActions cancel(UUID operationId, UUID transactionId) throws Exception {
+        return switchPost("/" + transactionId + "/cancel", operationId, "{\"operationId\":\"" + operationId + "\"}");
+    }
+
+    public ResultActions refund(UUID operationId, UUID transactionId, long amount) throws Exception {
+        return switchPost("/" + transactionId + "/refunds", operationId,
+                "{\"operationId\":\"" + operationId + "\",\"amount\":" + amount + "}");
+    }
+
+    /** Demande du switch : ses identifiants et la clé d'idempotence. */
+    private ResultActions switchPost(String path, UUID idempotencyKey, String body) throws Exception {
+        return mvc.perform(post("/api/issuer/authorizations" + path).with(switchClient())
+                .header("Idempotency-Key", idempotencyKey.toString())
+                .contentType(MediaType.APPLICATION_JSON).content(body));
     }
 
     /** Transaction autorisée puis capturée en totalité sur cette carte. */

@@ -21,13 +21,14 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.common.transaction.RefusalCode;
 import com.cartati.issuer.common.transaction.TransactionStatus;
-import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.domain.Channel;
 import com.cartati.issuer.dto.CardData;
 import com.cartati.issuer.dto.IssuerAuthorizationRequest;
 import com.cartati.issuer.dto.IssuerAuthorizationResponse;
+import com.cartati.issuer.dto.MerchantData;
 import com.cartati.issuer.support.IssuerFixtures;
 import com.cartati.issuer.support.IssuerFixtures.Holder;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -72,8 +73,9 @@ class VirtualCardConcurrencyIntegrationTest extends PostgresIntegrationTest {
             for (int i = 0; i < THREADS; i++) {
                 futures.add(pool.submit(() -> {
                     start.await();
-                    return authorizationService.authorize(new IssuerAuthorizationRequest(UUID.randomUUID(), 3_000L,
-                            "MAD", Channel.POS, "M-CONC", "Course", "MA", card, false, Instant.now())).response();
+                    return objectMapper.readValue(authorizationService.authorize(new IssuerAuthorizationRequest(
+                            UUID.randomUUID(), Channel.POS, 3_000L, "MAD", new MerchantData("M-CONC", "MA", "5411"),
+                            card, null, null, Instant.now())).body(), IssuerAuthorizationResponse.class);
                 }));
             }
             start.countDown();
@@ -85,7 +87,7 @@ class VirtualCardConcurrencyIntegrationTest extends PostgresIntegrationTest {
         }
 
         assertThat(responses).filteredOn(r -> r.status() == TransactionStatus.AUTORISEE).hasSize(1);
-        assertThat(responses).filteredOn(r -> r.refusalCode() == RefusalCode.CARTE_EXPIREE).hasSize(THREADS - 1);
+        assertThat(responses).filteredOn(r -> r.declineCode() == RefusalCode.CARTE_EXPIREE).hasSize(THREADS - 1);
         var account = jdbc.queryForMap("SELECT available, held FROM accounts WHERE id = ?", holder.currentAccountId());
         assertThat(account.get("available")).isEqualTo(97_000L);
         assertThat(account.get("held")).isEqualTo(3_000L);

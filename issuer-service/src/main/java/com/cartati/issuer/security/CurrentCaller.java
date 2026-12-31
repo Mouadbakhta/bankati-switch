@@ -39,7 +39,7 @@ public class CurrentCaller {
         return Optional.empty();
     }
 
-    /** UUID de l'utilisateur ; null pour un jeton de service. */
+    /** UUID de l'utilisateur ; null si le sujet du JWT n'est pas un UUID. */
     public UUID userIdOrNull() {
         return require().userId().orElse(null);
     }

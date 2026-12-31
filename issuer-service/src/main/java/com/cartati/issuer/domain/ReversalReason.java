@@ -1,6 +1,6 @@
 package com.cartati.issuer.domain;
 
-/** Motif d'un reversal (contrats issuer.yaml et events.yaml). */
+/** Motif d'un reversal (événement payment.reversal). */
 public enum ReversalReason {
     /** Le switch n'a pas eu la réponse de l'émetteur dans son budget (5 s). */
     ISSUER_TIMEOUT,

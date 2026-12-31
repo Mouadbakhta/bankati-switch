@@ -15,7 +15,7 @@ import jakarta.persistence.Table;
 import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.common.transaction.TransactionStatus;
 
-/** Remboursement appliqué, identifié par le {@code refundId} de l'acquéreur (clé primaire = idempotence). Immuable. */
+/** Remboursement appliqué, identifié par l'{@code operationId} de l'acquéreur. Immuable. */
 @Entity
 @Table(name = "refunds")
 public class Refund {
@@ -44,6 +44,9 @@ public class Refund {
     @Column(name = "credited_account", nullable = false, length = 20, updatable = false)
     private CreditedAccount creditedAccount;
 
+    @Column(length = 255, updatable = false)
+    private String reason;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -52,7 +55,7 @@ public class Refund {
     }
 
     public static Refund create(UUID refundId, Authorization authorization, Money amount, UUID accountId,
-                                CreditedAccount creditedAccount, Instant now) {
+                                CreditedAccount creditedAccount, String reason, Instant now) {
         Refund refund = new Refund();
         refund.refundId = Objects.requireNonNull(refundId, "refundId");
         refund.transactionId = authorization.getTransactionId();
@@ -61,13 +64,9 @@ public class Refund {
         refund.refundedTotal = authorization.getRefundedAmount().toCents();
         refund.statusAfter = authorization.getStatus();
         refund.creditedAccount = Objects.requireNonNull(creditedAccount, "creditedAccount");
+        refund.reason = reason;
         refund.createdAt = now.truncatedTo(ChronoUnit.MICROS);
         return refund;
-    }
-
-    /** Même refundId : est-ce la même demande (sinon 409 IDEMPOTENCY_CONFLICT) ? */
-    public boolean isSameRequest(UUID otherTransactionId, Money otherAmount) {
-        return transactionId.equals(otherTransactionId) && amount == otherAmount.toCents();
     }
 
     public UUID getRefundId() { return refundId; }
@@ -77,5 +76,6 @@ public class Refund {
     public Money getRefundedTotal() { return Money.ofCents(refundedTotal); }
     public TransactionStatus getStatusAfter() { return statusAfter; }
     public CreditedAccount getCreditedAccount() { return creditedAccount; }
+    public String getReason() { return reason; }
     public Instant getCreatedAt() { return createdAt; }
 }

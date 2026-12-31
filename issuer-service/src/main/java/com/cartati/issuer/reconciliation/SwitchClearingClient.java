@@ -17,16 +17,16 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
-import com.cartati.issuer.common.security.ServiceTokenInterceptor;
+import com.cartati.issuer.common.security.ServiceCallInterceptor;
 
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryRegistry;
 
 /**
- * Lecture des fichiers de compensation chez le switch (contrat switch.yaml, tag clearing), avec le jeton de service
- * de l'émetteur. Timeouts de connexion et de lecture ; Retry Resilience4j (instance {@code switch-clearing}) sur
- * les seules pannes du switch : ce sont des GET, sans effet de bord. 404 → {@link ClearingFileNotFoundException} ;
- * switch muet, injoignable, 5xx ou jeton refusé → {@link SwitchUnavailableException}.
+ * Lecture des fichiers de compensation chez le switch (contrat switch.yaml, tag clearing), avec l'identité de service
+ * de l'émetteur. Timeouts de connexion et de lecture ; Retry Resilience4j (instance {@code switch-clearing}) sur les
+ * seules pannes du switch : ce sont des GET, sans effet de bord. 404 → {@link ClearingFileNotFoundException} ;
+ * switch muet, injoignable, 5xx ou appel refusé → {@link SwitchUnavailableException}.
  */
 @Component
 public class SwitchClearingClient {
@@ -38,7 +38,7 @@ public class SwitchClearingClient {
 
     public SwitchClearingClient(ReconciliationProperties properties,
                                 ObjectProvider<RestClient.Builder> builders,
-                                ObjectProvider<ServiceTokenInterceptor> serviceToken,
+                                ServiceCallInterceptor serviceCall,
                                 ObjectProvider<DeferringLoadBalancerInterceptor> loadBalancer,
                                 RetryRegistry retries) {
         HttpClient http = HttpClient.newBuilder()
@@ -47,8 +47,8 @@ public class SwitchClearingClient {
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(properties.readTimeout());
-        RestClient.Builder builder = builders.getObject().requestFactory(factory);
-        serviceToken.ifAvailable(builder::requestInterceptor);
+        RestClient.Builder builder = builders.getObject().requestFactory(factory)
+                .requestInterceptor(serviceCall);
         URI uri = URI.create(properties.switchBaseUrl());
         if (LB_SCHEME.equals(uri.getScheme())) {
             // lb://switch-service : instance choisie dans Eureka par Spring Cloud LoadBalancer

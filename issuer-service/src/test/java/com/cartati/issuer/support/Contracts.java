@@ -2,38 +2,31 @@ package com.cartati.issuer.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
 import com.atlassian.oai.validator.OpenApiInteractionValidator;
-import com.atlassian.oai.validator.model.SimpleRequest;
 import com.atlassian.oai.validator.model.Request;
+import com.atlassian.oai.validator.model.SimpleRequest;
 import com.atlassian.oai.validator.report.LevelResolver;
 import com.atlassian.oai.validator.report.ValidationReport;
 
 /**
- * Specs OpenAPI épinglées ({@code contracts.version}), copiées dans {@code target/contracts/} par
- * {@code scripts/fetch-contracts.sh} (lancé par Maven, profil fetch-contracts). Aucune copie n'est commitée ici.
- * <p>
- * Un écart entre un échange et la spec fait échouer le test, donc la CI : une régression de contrat ne
- * peut pas être fusionnée sans que la spec change d'abord, par Pull Request sur cartati-socle.
+ * Specs OpenAPI du service, commitées dans {@code issuer-service/contracts/}. Un écart entre un échange et la spec fait
+ * échouer le test, donc la CI.
  */
 public final class Contracts {
 
-    /** Répertoire des specs, relatif au module (surefire s'exécute dans issuer-service/). */
-    private static final Path DIR = Path.of(System.getProperty("cartati.contracts.dir", "../target/contracts"));
-    private static final Path PINNED = Path.of(System.getProperty("cartati.contracts.pinned", "../contracts.version"));
+    /** Relatif au module : surefire s'exécute dans issuer-service/. */
+    private static final Path DIR = Path.of("contracts");
 
     private Contracts() {
     }
 
-    /** Valideur des échanges d'une spec ({@code acquirer.yaml}, {@code switch.yaml}...). */
+    /** Valideur des échanges d'une spec ({@code issuer-service.yaml}...). */
     public static OpenApiInteractionValidator validator(String spec) {
         Path file = DIR.resolve(spec);
-        assertPinnedVersion();
-        assertThat(file).as("spec %s absente : lancer scripts/fetch-contracts.sh", file).exists();
+        assertThat(file).as("spec %s", file).exists();
         return OpenApiInteractionValidator.createForSpecificationUrl(file.toUri().toString())
                 .withLevelResolver(LevelResolver.create()
                         // Tests : jeton posé par jwt() de spring-security-test, sans en-tête Authorization. Les
@@ -41,18 +34,6 @@ public final class Contracts {
                         .withLevel("validation.request.security.missing", ValidationReport.Level.IGNORE)
                         .build())
                 .build();
-    }
-
-    /** Les specs de target/contracts/ sont bien celles du tag épinglé (pas un reste d'un ancien build). */
-    private static void assertPinnedVersion() {
-        try {
-            String pinned = Files.readString(PINNED).trim();
-            String fetched = Files.readString(DIR.resolve("VERSION")).trim();
-            assertThat(fetched).as("contrats périmés dans %s : relancer scripts/fetch-contracts.sh", DIR)
-                    .isEqualTo(pinned);
-        } catch (IOException e) {
-            throw new AssertionError("contrats absents (" + DIR + ") : lancer scripts/fetch-contracts.sh", e);
-        }
     }
 
     /**

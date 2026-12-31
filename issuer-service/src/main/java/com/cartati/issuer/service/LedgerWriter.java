@@ -148,26 +148,20 @@ public class LedgerWriter {
     }
 
     /**
-     * Capture d'une autorisation : mouvement CAPTURE (montant capturé) et, si la capture est partielle, RELEASE du
-     * reliquat (clés : transactionId, uniques), puis UPDATE conditionnel du compte qui consomme toute la provision.
-     * Rejoint la transaction de l'appelant (qui tient le verrou du transactionId).
+     * Capture totale d'une autorisation : mouvement CAPTURE (clé : transactionId, unique) puis UPDATE conditionnel du
+     * compte qui consomme la provision. Rejoint la transaction de l'appelant (qui tient le verrou du transactionId).
      */
     @Transactional
-    public void capture(UUID accountId, Money held, Money captured, UUID transactionId) {
-        Money released = held.minus(captured);
-        ledgerRepository.saveAndFlush(LedgerEntry.record(accountId, LedgerEntryType.CAPTURE, captured, transactionId,
+    public void capture(UUID accountId, Money amount, UUID transactionId) {
+        ledgerRepository.saveAndFlush(LedgerEntry.record(accountId, LedgerEntryType.CAPTURE, amount, transactionId,
                 transactionId));
-        if (released.isPositive()) {
-            ledgerRepository.saveAndFlush(LedgerEntry.record(accountId, LedgerEntryType.RELEASE, released,
-                    transactionId, transactionId));
-        }
-        if (accountRepository.capture(accountId, held.toCents(), released.toCents()) != 1) {
+        if (accountRepository.capture(accountId, amount.toCents()) != 1) {
             throw new IllegalStateException("Provision absente du compte pour la transaction " + transactionId);
         }
     }
 
     /**
-     * Remboursement : mouvement REFUND (clé : refundId, unique) puis crédit du compte ouvert. Rejoint la
+     * Remboursement : mouvement REFUND (clé : operationId, unique) puis crédit du compte ouvert. Rejoint la
      * transaction de l'appelant (qui tient le verrou du transactionId).
      */
     @Transactional

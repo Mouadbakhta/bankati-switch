@@ -1,16 +1,18 @@
 package com.cartati.issuer.config;
 
 import java.time.Duration;
+import java.util.stream.Stream;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
+import com.cartati.issuer.domain.CardType;
 import com.cartati.issuer.domain.KycLevel;
 
 /**
  * Paramètres de la banque émettrice (préfixe {@code cartati.issuer}).
  *
- * @param bin           BIN de la banque (6 chiffres) : préfixe de tous les PAN émis, clé de routage du switch
+ * @param bins          BIN (6 chiffres) par produit : préfixe des PAN émis, clé de routage du switch (contrat, D13)
  * @param cardValidityYears durée de validité d'une carte
  * @param limits        plafonds par défaut et maximaux, en centimes
  * @param crypto        clés de protection du PAN (variables d'environnement uniquement)
@@ -22,7 +24,7 @@ import com.cartati.issuer.domain.KycLevel;
  */
 @ConfigurationProperties("cartati.issuer")
 public record IssuerProperties(
-        @DefaultValue("453210") String bin,
+        @DefaultValue Bins bins,
         @DefaultValue("3") int cardValidityYears,
         @DefaultValue Limits limits,
         @DefaultValue Crypto crypto,
@@ -32,9 +34,24 @@ public record IssuerProperties(
         @DefaultValue("BANK_C") String issuerId
 ) {
 
-    public IssuerProperties {
-        if (bin == null || !bin.matches("\\d{6}")) {
-            throw new IllegalArgumentException("cartati.issuer.bin doit contenir 6 chiffres");
+    public record Bins(
+            @DefaultValue("453210") String classic,
+            @DefaultValue("453211") String prepaid,
+            @DefaultValue("453212") String virtual
+    ) {
+
+        public Bins {
+            if (!Stream.of(classic, prepaid, virtual).allMatch(bin -> bin != null && bin.matches("\\d{6}"))) {
+                throw new IllegalArgumentException("Chaque BIN de cartati.issuer.bins doit contenir 6 chiffres");
+            }
+        }
+
+        public String of(CardType type) {
+            return switch (type) {
+                case CLASSIC -> classic;
+                case PREPAID -> prepaid;
+                case VIRTUAL -> virtual;
+            };
         }
     }
 

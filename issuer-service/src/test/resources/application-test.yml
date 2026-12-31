@@ -17,6 +17,9 @@ cartati:
     jwt:
       # Jamais appelée : les tests posent leur JWT avec jwt() de spring-security-test
       jwk-set-uri: http://localhost/jwks-non-utilise
+    # Secrets de TEST uniquement
+    switch-client-secret: test-switch-secret
+    issuer-client-secret: test-issuer-secret
   kafka:
     outbox:
       relay-enabled: false
