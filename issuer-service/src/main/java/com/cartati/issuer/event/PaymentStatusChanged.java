@@ -3,9 +3,9 @@ package com.cartati.issuer.event;
 import java.time.Instant;
 import java.util.UUID;
 
-import com.cartati.commons.kafka.CartatiEvent;
-import com.cartati.commons.transaction.RefusalCode;
-import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.issuer.common.kafka.CartatiEvent;
+import com.cartati.issuer.common.transaction.RefusalCode;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**

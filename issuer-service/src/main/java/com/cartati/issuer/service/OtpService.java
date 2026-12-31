@@ -10,8 +10,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.cartati.commons.transaction.RefusalCode;
-import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.issuer.common.transaction.RefusalCode;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.config.IssuerProperties;
 import com.cartati.issuer.crypto.CardDigests;
 import com.cartati.issuer.domain.Authorization;

@@ -24,7 +24,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 
-import com.cartati.commons.money.Money;
+import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.domain.LedgerEntryType;
 import com.cartati.issuer.domain.ReversalTombstone;

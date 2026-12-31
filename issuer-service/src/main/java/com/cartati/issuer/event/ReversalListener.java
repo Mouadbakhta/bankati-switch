@@ -6,10 +6,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
-import com.cartati.commons.kafka.CartatiTopics;
-import com.cartati.commons.kafka.InvalidEventException;
-import com.cartati.commons.transaction.IllegalTransitionException;
-import com.cartati.commons.web.TransactionContext;
+import com.cartati.issuer.common.kafka.CartatiTopics;
+import com.cartati.issuer.common.kafka.InvalidEventException;
+import com.cartati.issuer.common.transaction.IllegalTransitionException;
+import com.cartati.issuer.common.web.TransactionContext;
 import com.cartati.issuer.config.IssuerProperties;
 import com.cartati.issuer.service.ReversalEventHandler;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -17,7 +17,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
  * Consommateur du topic {@code payment.reversal}. Message illisible, incomplet ou impossible à appliquer
- * (transaction déjà capturée) : DLT sans reprise ; erreur transitoire (base) : reprises puis DLT (commons).
+ * (transaction déjà capturée) : DLT sans reprise ; erreur transitoire (base) : reprises puis DLT.
  */
 @Component
 public class ReversalListener {

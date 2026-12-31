@@ -12,9 +12,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.cartati.commons.money.Money;
-import com.cartati.commons.transaction.RefusalCode;
-import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.issuer.common.money.Money;
+import com.cartati.issuer.common.transaction.RefusalCode;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.domain.Authorization;
 import com.cartati.issuer.domain.Card;
 import com.cartati.issuer.domain.CardType;

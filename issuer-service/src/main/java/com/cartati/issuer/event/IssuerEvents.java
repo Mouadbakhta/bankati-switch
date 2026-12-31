@@ -7,10 +7,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.cartati.commons.kafka.CartatiTopics;
-import com.cartati.commons.kafka.OutboxWriter;
-import com.cartati.commons.transaction.RefusalCode;
-import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.issuer.common.kafka.CartatiTopics;
+import com.cartati.issuer.common.kafka.OutboxWriter;
+import com.cartati.issuer.common.transaction.RefusalCode;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.config.IssuerProperties;
 
 /** Événements de l'émetteur, écrits dans l'outbox DANS la transaction qui change l'autorisation. */

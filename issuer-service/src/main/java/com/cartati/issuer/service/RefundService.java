@@ -11,7 +11,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.cartati.commons.money.Money;
+import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.domain.Account;
 import com.cartati.issuer.domain.AccountStatus;
 import com.cartati.issuer.domain.Authorization;

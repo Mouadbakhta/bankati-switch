@@ -1,0 +1,53 @@
+package com.cartati.issuer.common.security;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
+import org.springframework.security.web.SecurityFilterChain;
+
+import jakarta.servlet.DispatcherType;
+
+/**
+ * Resource server sans session : JWT obligatoire partout sauf santé, Prometheus et Swagger. Le rôle précis de chaque
+ * opération est contrôlé par {@code @PreAuthorize}.
+ */
+@Configuration
+@EnableMethodSecurity
+public class SecurityConfig {
+
+    private static final String[] PUBLIC_PATHS = {"/actuator/health/**", "/actuator/prometheus", "/v3/api-docs/**",
+            "/swagger-ui.html", "/swagger-ui/**"};
+
+    @Bean
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, SecurityProblemHandler problems) throws Exception {
+        return http
+                // Pas de cookie de session, donc pas de requête forgée possible
+                .csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(requests -> requests
+                        // Page d'erreur interne : la requête d'origine a déjà été contrôlée
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                        .requestMatchers(PUBLIC_PATHS).permitAll()
+                        .anyRequest().hasAnyRole(CartatiRoles.ADMIN, CartatiRoles.AGENT, CartatiRoles.CLIENT,
+                                CartatiRoles.SERVICE))
+                .oauth2ResourceServer(server -> server
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(rolesConverter()))
+                        .authenticationEntryPoint(problems)
+                        .accessDeniedHandler(problems))
+                .build();
+    }
+
+    private static JwtAuthenticationConverter rolesConverter() {
+        JwtGrantedAuthoritiesConverter roles = new JwtGrantedAuthoritiesConverter();
+        roles.setAuthoritiesClaimName("roles");
+        roles.setAuthorityPrefix(CartatiPrincipal.ROLE_PREFIX);
+        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(roles);
+        return converter;
+    }
+}

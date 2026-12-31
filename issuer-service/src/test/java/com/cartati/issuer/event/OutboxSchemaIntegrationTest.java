@@ -10,9 +10,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import com.cartati.commons.kafka.CartatiEvent;
-import com.cartati.commons.kafka.OutboxWriter;
-import com.cartati.commons.kafka.ProcessedEvents;
+import com.cartati.issuer.common.kafka.CartatiEvent;
+import com.cartati.issuer.common.kafka.OutboxWriter;
+import com.cartati.issuer.common.kafka.ProcessedEvents;
 import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.support.Outbox;
 

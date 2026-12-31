@@ -4,7 +4,7 @@ import java.util.UUID;
 
 import org.springframework.http.HttpStatus;
 
-import com.cartati.commons.error.BusinessException;
+import com.cartati.issuer.common.error.BusinessException;
 
 /** 404 {@code RECONCILIATION_INCONNUE}. */
 public class ReconciliationNotFoundException extends BusinessException {

@@ -13,6 +13,10 @@ spring:
       auto-startup: false
 
 cartati:
+  security:
+    jwt:
+      # Jamais appelée : les tests posent leur JWT avec jwt() de spring-security-test
+      jwk-set-uri: http://localhost/jwks-non-utilise
   kafka:
     outbox:
       relay-enabled: false

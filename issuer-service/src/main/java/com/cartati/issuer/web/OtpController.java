@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.cartati.commons.web.TransactionContext;
+import com.cartati.issuer.common.web.TransactionContext;
 import com.cartati.issuer.dto.IssuerAuthorizationResponse;
 import com.cartati.issuer.dto.OtpChallengeRequest;
 import com.cartati.issuer.dto.OtpChallengeResponse;

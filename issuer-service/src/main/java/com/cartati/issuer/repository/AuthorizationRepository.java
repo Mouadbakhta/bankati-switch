@@ -10,7 +10,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.domain.Authorization;
 
 public interface AuthorizationRepository extends JpaRepository<Authorization, UUID> {

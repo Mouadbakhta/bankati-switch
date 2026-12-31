@@ -12,8 +12,8 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
-import com.cartati.commons.money.Money;
-import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.issuer.common.money.Money;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 
 /** Remboursement appliqué, identifié par le {@code refundId} de l'acquéreur (clé primaire = idempotence). Immuable. */
 @Entity

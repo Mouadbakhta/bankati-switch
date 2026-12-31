@@ -2,7 +2,7 @@ package com.cartati.issuer.exception;
 
 import org.springframework.http.HttpStatus;
 
-import com.cartati.commons.error.BusinessException;
+import com.cartati.issuer.common.error.BusinessException;
 
 /** 409 {@code MODIFICATION_CONCURRENTE} : la ressource a changé entre la lecture et l'écriture (@Version). */
 public class ConcurrentModificationException extends BusinessException {

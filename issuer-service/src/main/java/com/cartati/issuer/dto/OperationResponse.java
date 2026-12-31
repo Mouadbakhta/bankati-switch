@@ -3,8 +3,8 @@ package com.cartati.issuer.dto;
 import java.time.Instant;
 import java.util.UUID;
 
-import com.cartati.commons.transaction.RefusalCode;
-import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.issuer.common.transaction.RefusalCode;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.domain.Channel;
 import com.cartati.issuer.domain.PendingReason;
 import com.fasterxml.jackson.annotation.JsonInclude;

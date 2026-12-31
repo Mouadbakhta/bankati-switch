@@ -15,7 +15,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 
-import com.cartati.commons.money.Money;
+import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.exception.CardClosedException;
 import com.cartati.issuer.exception.DefinitiveOppositionException;
 import com.cartati.issuer.exception.InvalidLimitsException;

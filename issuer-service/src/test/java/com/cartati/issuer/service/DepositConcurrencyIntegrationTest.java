@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
-import com.cartati.commons.money.Money;
+import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.domain.Account;
 import com.cartati.issuer.domain.Cardholder;

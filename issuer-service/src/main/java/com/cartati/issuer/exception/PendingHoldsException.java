@@ -2,7 +2,7 @@ package com.cartati.issuer.exception;
 
 import org.springframework.http.HttpStatus;
 
-import com.cartati.commons.error.BusinessException;
+import com.cartati.issuer.common.error.BusinessException;
 
 /** 409 {@code PROVISIONS_EN_COURS} : des autorisations non capturées bloquent encore une partie du solde. */
 public class PendingHoldsException extends BusinessException {

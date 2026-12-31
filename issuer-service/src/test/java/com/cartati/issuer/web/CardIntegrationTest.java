@@ -27,8 +27,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
-import com.cartati.commons.card.Luhn;
-import com.cartati.commons.card.PanMasker;
+import com.cartati.issuer.common.card.Luhn;
+import com.cartati.issuer.common.card.PanMasker;
 import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.crypto.CardDigests;
 import com.cartati.issuer.crypto.PanCipher;

@@ -16,7 +16,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 
-import com.cartati.commons.money.Money;
+import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.domain.LedgerEntry;
 import com.cartati.issuer.domain.LedgerEntryType;
 import com.cartati.issuer.dto.DepositRequest;

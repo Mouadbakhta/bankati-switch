@@ -6,9 +6,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
-import com.cartati.commons.kafka.CartatiTopics;
-import com.cartati.commons.kafka.InvalidEventException;
-import com.cartati.commons.web.TransactionContext;
+import com.cartati.issuer.common.kafka.CartatiTopics;
+import com.cartati.issuer.common.kafka.InvalidEventException;
+import com.cartati.issuer.common.web.TransactionContext;
 import com.cartati.issuer.config.IssuerProperties;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -16,7 +16,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 /**
  * Consommateur du topic {@code clearing.file.ready} : réconcilie les fichiers de cette banque. Idempotent par
  * fichier (une réconciliation par {@code fileId}, un doublon est rejoué sans rien refaire), pas par eventId : la
- * réconciliation s'étend sur plusieurs transactions. Switch injoignable : reprises puis DLT (commons) ; message
+ * réconciliation s'étend sur plusieurs transactions. Switch injoignable : reprises puis DLT ; message
  * illisible ou fichier inconnu du switch : DLT sans reprise.
  */
 @Component

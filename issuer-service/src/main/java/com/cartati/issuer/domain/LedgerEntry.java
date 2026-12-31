@@ -12,7 +12,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
-import com.cartati.commons.money.Money;
+import com.cartati.issuer.common.money.Money;
 
 /**
  * Mouvement du grand livre, immuable. Un seul mouvement par opération et par type (contrainte

@@ -5,7 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.cartati.commons.kafka.ProcessedEvents;
+import com.cartati.issuer.common.kafka.ProcessedEvents;
 import com.cartati.issuer.event.PaymentReversalRequested;
 
 /**

@@ -4,7 +4,7 @@ import java.util.UUID;
 
 import org.springframework.http.ResponseEntity;
 
-import com.cartati.commons.web.TransactionContext;
+import com.cartati.issuer.common.web.TransactionContext;
 
 /** Réponses 200 des opérations idempotentes de l'émetteur (contrat : en-têtes X-Transaction-Id, Idempotent-Replayed). */
 final class Replay {

@@ -2,7 +2,7 @@ package com.cartati.issuer.exception;
 
 import org.springframework.http.HttpStatus;
 
-import com.cartati.commons.error.BusinessException;
+import com.cartati.issuer.common.error.BusinessException;
 
 /** 409 {@code OPPOSITION_DEFINITIVE} : une carte perdue ou volée ne se débloque pas (émettre une nouvelle carte). */
 public class DefinitiveOppositionException extends BusinessException {

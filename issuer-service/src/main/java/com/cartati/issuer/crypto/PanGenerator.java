@@ -4,7 +4,7 @@ import java.security.SecureRandom;
 
 import org.springframework.stereotype.Component;
 
-import com.cartati.commons.card.Luhn;
+import com.cartati.issuer.common.card.Luhn;
 
 /**
  * Génère PAN et CVV avec un générateur cryptographique (un PAN prévisible permettrait de deviner les cartes

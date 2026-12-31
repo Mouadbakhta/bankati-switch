@@ -13,10 +13,10 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 
-import com.cartati.commons.money.Money;
-import com.cartati.commons.transaction.RefusalCode;
-import com.cartati.commons.transaction.TransactionStatus;
-import com.cartati.commons.transaction.IllegalTransitionException;
+import com.cartati.issuer.common.money.Money;
+import com.cartati.issuer.common.transaction.RefusalCode;
+import com.cartati.issuer.common.transaction.TransactionStatus;
+import com.cartati.issuer.common.transaction.IllegalTransitionException;
 import com.cartati.issuer.exception.AmountAboveAuthorizedException;
 import com.cartati.issuer.exception.RefundExceedsCapturedException;
 

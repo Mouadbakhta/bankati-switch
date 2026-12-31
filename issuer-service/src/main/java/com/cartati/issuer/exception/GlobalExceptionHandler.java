@@ -6,7 +6,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
-import com.cartati.commons.error.CartatiExceptionHandler;
+import com.cartati.issuer.common.error.CartatiExceptionHandler;
 
 /**
  * Toutes les erreurs deviennent un ProblemDetail avec un {@code code} stable (voir CartatiExceptionHandler) :

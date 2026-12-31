@@ -12,8 +12,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.cartati.commons.card.PanMasker;
-import com.cartati.commons.money.Money;
+import com.cartati.issuer.common.card.PanMasker;
+import com.cartati.issuer.common.money.Money;
 import com.cartati.issuer.config.IssuerProperties;
 import com.cartati.issuer.crypto.CardDigests;
 import com.cartati.issuer.crypto.PanCipher;

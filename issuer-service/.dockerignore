@@ -1,0 +1,4 @@
+# Seuls pom.xml et src servent à l'image ; .env ne doit jamais entrer dans le contexte
+*
+!pom.xml
+!src

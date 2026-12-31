@@ -6,6 +6,10 @@ server:
 spring:
   application:
     name: issuer-service
+  jackson:
+    deserialization:
+      # Montants en centimes : 12.5 est refusé (400), jamais tronqué à 12
+      accept-float-as-int: false
   # Threads virtuels (Java 21, CFL-50) : comme A et B ; une autorisation attend surtout PostgreSQL
   threads:
     virtual:
@@ -21,6 +25,9 @@ spring:
       maximum-pool-size: ${DB_POOL_SIZE:20}
       minimum-idle: 5
       connection-timeout: 3000
+      data-source-properties:
+        # Les erreurs SQL recopient sinon les valeurs de la ligne (données personnelles) dans les logs
+        logServerErrorDetail: false
   jpa:
     # Le schéma est géré par Flyway (db/migration) ; Hibernate vérifie seulement qu'il correspond aux entités.
     hibernate:
@@ -39,13 +46,25 @@ spring:
       isolation-level-for-create: read-committed
   kafka:
     # Local : socle démarré (localhost:9092) ; Compose : SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:19092.
-    # acks=all, idempotence, DLT et outbox : cartati-commons (CartatiKafkaAutoConfiguration)
+    # Reprises, DLT et outbox : com.cartati.issuer.common.kafka (réglages cartati.kafka.*)
     bootstrap-servers: localhost:9092
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        # Broker injoignable : échec en 10 s (120 s par défaut), le relais de l'outbox réessaie ensuite
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
     consumer:
       group-id: ${spring.application.name}
+      # Premier démarrage du groupe : lire aussi les reversals déjà publiés, sinon des provisions restent bloquées
+      auto-offset-reset: earliest
 
 eureka:
   client:
+    # false : démarrage sans Eureka ; SWITCH_URL et TOKEN_SERVICE_URL doivent alors être des adresses directes
+    enabled: ${EUREKA_ENABLED:true}
     service-url:
       defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
 
@@ -63,8 +82,14 @@ management:
     tags:
       application: ${spring.application.name}
 
-# Validation des JWT par cartati-commons : JWKS de user-service (CARTATI_SECURITY_JWT_JWKSETURI),
-# ou clé publique fixe (CARTATI_SECURITY_JWT_PUBLICKEY) pour travailler sans le socle.
+logging:
+  pattern:
+    # Chaque ligne porte la transaction (TransactionContext) et la trace
+    correlation: "[tx=%X{transactionId:-} trace=%X{traceId:-}] "
+
+# Validation des JWT (com.cartati.issuer.common.security) : JWKS de user-service (CARTATI_SECURITY_JWT_JWKSETURI),
+# ou clé publique fixe (CARTATI_SECURITY_JWT_PUBLICKEY) pour travailler sans user-service.
+# Sans l'une des deux, le service refuse de démarrer.
 
 # Banque émettrice : BIN des PAN émis (clé de routage du switch), plafonds par défaut et maximaux (centimes).
 # Clés du PAN (base64, 32 octets : openssl rand -base64 32) : uniquement par variables d'environnement.

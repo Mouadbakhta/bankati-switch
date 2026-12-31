@@ -1,22 +1,14 @@
 # syntax=docker/dockerfile:1.7
-# Image de issuer-service (port 8085). Contexte = racine de cartati-equipe-c, contexte nommé « socle » =
-# racine de cartati-socle (cartati-commons compilé pendant le build, jamais copié dans ce dépôt) :
-#   docker build -f issuer-service/Dockerfile --build-context socle=../cartati-socle -t cartati/issuer-service .
-# Dans l'environnement commun : cd cartati-socle/infra && COMPOSE_PROFILES=equipe-c docker compose up -d --build
+# Image de issuer-service (port 8085). Depuis la racine du dépôt :
+#   docker build -t cartati/issuer-service issuer-service
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /src
-# 1. cartati-commons (et le pom parent du socle) installés dans le cache Maven de l'image de build
-COPY --from=socle pom.xml /socle/pom.xml
-COPY --from=socle cartati-commons /socle/cartati-commons
-RUN --mount=type=cache,target=/root/.m2 \
-    mvn -q -B -N -f /socle/pom.xml install \
- && mvn -q -B -f /socle/cartati-commons/pom.xml install -DskipTests
-# 2. Le service. Les tests tournent en CI (mvn verify), pas ici.
 COPY pom.xml ./
-COPY issuer-service ./issuer-service
+COPY src ./src
+# Les tests tournent avant (mvn test), pas ici.
 RUN --mount=type=cache,target=/root/.m2 \
-    mvn -q -B -pl issuer-service -am package -DskipTests \
- && cp issuer-service/target/issuer-service-*.jar /app.jar \
+    mvn -q -B package -DskipTests \
+ && cp target/issuer-service-*.jar /app.jar \
  && java -Djarmode=layertools -jar /app.jar extract --destination /layers
 
 # Image d'exécution minimale (JRE seul, pas de Maven ni de sources).

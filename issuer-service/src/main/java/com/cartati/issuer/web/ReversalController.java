@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.cartati.commons.web.TransactionContext;
+import com.cartati.issuer.common.web.TransactionContext;
 import com.cartati.issuer.dto.ReversalRequest;
 import com.cartati.issuer.dto.ReversalResponse;
 import com.cartati.issuer.service.ReversalService;

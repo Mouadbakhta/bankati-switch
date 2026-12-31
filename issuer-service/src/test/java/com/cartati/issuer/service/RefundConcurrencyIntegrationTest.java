@@ -17,8 +17,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.MockMvc;
 
-import com.cartati.commons.money.Money;
-import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.issuer.common.money.Money;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.exception.RefundExceedsCapturedException;
 import com.cartati.issuer.repository.AccountRepository;

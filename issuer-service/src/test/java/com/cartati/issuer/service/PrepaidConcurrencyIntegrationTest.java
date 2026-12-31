@@ -25,7 +25,7 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.test.web.servlet.MockMvc;
 
-import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.PostgresIntegrationTest;
 import com.cartati.issuer.domain.Channel;
 import com.cartati.issuer.dto.CardData;

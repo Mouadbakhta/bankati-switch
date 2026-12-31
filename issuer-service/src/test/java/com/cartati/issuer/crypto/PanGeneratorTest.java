@@ -7,7 +7,7 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
-import com.cartati.commons.card.Luhn;
+import com.cartati.issuer.common.card.Luhn;
 
 class PanGeneratorTest {
 

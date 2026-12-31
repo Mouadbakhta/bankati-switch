@@ -2,7 +2,7 @@ package com.cartati.issuer.reconciliation;
 
 import org.springframework.http.HttpStatus;
 
-import com.cartati.commons.error.BusinessException;
+import com.cartati.issuer.common.error.BusinessException;
 
 /** 422 {@code FICHIER_INVALIDE} : fichier de compensation d'un autre émetteur. */
 public class ForeignClearingFileException extends BusinessException {

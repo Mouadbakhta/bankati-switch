@@ -11,8 +11,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.cartati.commons.transaction.IllegalTransitionException;
-import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.issuer.common.transaction.IllegalTransitionException;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.domain.Authorization;
 import com.cartati.issuer.domain.ReversalReason;
 import com.cartati.issuer.domain.ReversalTombstone;

@@ -11,7 +11,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 
-import com.cartati.commons.money.Money;
+import com.cartati.issuer.common.money.Money;
 
 /**
  * Compte du porteur. Les soldes ({@code available}, {@code held}) sont en centimes et ne sont JAMAIS écrits par

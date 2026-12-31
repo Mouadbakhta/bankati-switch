@@ -3,7 +3,7 @@ package com.cartati.issuer.event;
 import java.time.Instant;
 import java.util.UUID;
 
-import com.cartati.commons.kafka.CartatiEvent;
+import com.cartati.issuer.common.kafka.CartatiEvent;
 import com.cartati.issuer.domain.ReversalReason;
 
 /** Message du topic {@code payment.reversal}, publié par le switch (contrat events.yaml). */

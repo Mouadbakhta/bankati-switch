@@ -9,12 +9,12 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 
-import com.cartati.commons.security.CartatiPrincipal;
-import com.cartati.commons.security.CartatiRoles;
+import com.cartati.issuer.common.security.CartatiPrincipal;
+import com.cartati.issuer.common.security.CartatiRoles;
 import com.cartati.issuer.exception.UnauthenticatedException;
 
 /**
- * Appelant de la requête, lu dans le JWT validé par cartati-commons (jamais dans un en-tête).
+ * Appelant de la requête, lu dans le JWT validé par le resource server (jamais dans un en-tête).
  * Les rôles d'entrée sont contrôlés par {@code @PreAuthorize} ; ici, les règles d'appartenance.
  */
 @Component

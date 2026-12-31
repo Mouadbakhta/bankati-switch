@@ -3,7 +3,7 @@ package com.cartati.issuer.dto;
 import java.time.Instant;
 import java.util.UUID;
 
-import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.issuer.common.transaction.TransactionStatus;
 import com.cartati.issuer.domain.CreditedAccount;
 import com.cartati.issuer.domain.Refund;
 
